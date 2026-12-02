@@ -1260,7 +1260,8 @@ elif nav_choice.startswith("🏠"):
                     "💡 Click **🔴 Record**, select your **Zoom / Google Meet / Teams** browser tab (or screen), and tick **'Share tab audio'**."
                 )
 
-            # Embedded Web Audio Recorder with 🔴 Record, ⏸️ Pause, ⏹️ Stop, and auto-download WAV
+            # Embedded Web Audio Recorder with real-time 5s Groq Whisper live transcription + Process Lecture
+            safe_groq_key = json.dumps(groq_api_key.strip())
             components.html(
                 f"""
                 <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -1276,38 +1277,49 @@ elif nav_choice.startswith("🏠"):
                     <span style="font-size:12px; opacity:0.75;">Mode: {'Tab / System Audio' if cloud_capture_kind == 'tab' else 'Microphone'}</span>
                   </div>
 
-                  <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:10px;">
+                  <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:8px;">
                     <button id="btnRecord" onclick="startCapture()"
-                      style="padding:10px 14px; border:none; border-radius:8px; background:#dc2626; color:#fff;
-                             font-weight:600; font-size:14px; cursor:pointer;">
+                      style="padding:10px 10px; border:none; border-radius:8px; background:#dc2626; color:#fff;
+                             font-weight:600; font-size:13.5px; cursor:pointer;">
                       🔴 Record
                     </button>
                     <button id="btnPause" onclick="togglePause()" disabled
-                      style="padding:10px 14px; border:1px solid rgba(128,128,128,0.35); border-radius:8px;
-                             background:transparent; color:inherit; font-weight:600; font-size:14px; cursor:pointer; opacity:0.5;">
+                      style="padding:10px 10px; border:1px solid rgba(128,128,128,0.35); border-radius:8px;
+                             background:transparent; color:inherit; font-weight:600; font-size:13.5px; cursor:pointer; opacity:0.5;">
                       ⏸️ Pause
                     </button>
-                    <button id="btnStop" onclick="stopCapture()" disabled
-                      style="padding:10px 14px; border:1px solid rgba(128,128,128,0.35); border-radius:8px;
-                             background:transparent; color:inherit; font-weight:600; font-size:14px; cursor:pointer; opacity:0.5;">
+                    <button id="btnStop" onclick="stopCapture(false)" disabled
+                      style="padding:10px 10px; border:1px solid rgba(128,128,128,0.35); border-radius:8px;
+                             background:transparent; color:inherit; font-weight:600; font-size:13.5px; cursor:pointer; opacity:0.5;">
                       ⏹️ Stop
+                    </button>
+                    <button id="btnProcess" onclick="stopAndProcess()" disabled
+                      style="padding:10px 10px; border:none; border-radius:8px; background:#15803d; color:#fff;
+                             font-weight:600; font-size:13.5px; cursor:pointer; opacity:0.5;">
+                      ✨ Process Lecture
                     </button>
                   </div>
 
                   <div id="recHelp" style="margin-top:10px; font-size:12.5px; opacity:0.85;">
-                    Press <strong>🔴 Record</strong> to start capturing your class audio. When finished, press <strong>⏹️ Stop</strong> — your recording saves automatically so you can drop it below or click <strong>✨ Process Lecture</strong>.
+                    Press <strong>🔴 Record</strong> to capture voice and write the live transcript automatically every 5 seconds.
                   </div>
-                  <audio id="audioPlayback" controls style="display:none; width:100%; margin-top:10px; height:36px;"></audio>
                 </div>
 
                 <script>
                   let mediaStream = null;
-                  let mediaRecorder = null;
-                  let recordedChunks = [];
+                  let audioContext = null;
+                  let processorNode = null;
+                  let pcmBuffer = [];
+                  let sampleRateHz = 48000;
                   let timerInterval = null;
+                  let chunkInterval = null;
                   let seconds = 0;
                   let isPaused = false;
+                  let isRecording = false;
+                  let liveFullText = "";
+                  let inFlight = false;
                   const captureKind = "{cloud_capture_kind}";
+                  const groqKey = {safe_groq_key};
 
                   function updateTimerDisplay() {{
                     const m = String(Math.floor(seconds / 60)).padStart(2, '0');
@@ -1315,10 +1327,28 @@ elif nav_choice.startswith("🏠"):
                     document.getElementById('recTimer').textContent = m + ':' + s;
                   }}
 
-                  function setButtons(recording, paused) {{
+                  function syncToStreamlitTextarea(textVal) {{
+                    try {{
+                      const parentDoc = window.parent.document;
+                      const areas = parentDoc.querySelectorAll('textarea');
+                      for (const ta of areas) {{
+                        const aria = (ta.getAttribute('aria-label') || '').toLowerCase();
+                        if (aria.includes('live class transcript')) {{
+                          const setter = Object.getOwnPropertyDescriptor(window.parent.HTMLTextAreaElement.prototype, 'value').set;
+                          setter.call(ta, textVal);
+                          ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                          ta.scrollTop = ta.scrollHeight;
+                          break;
+                        }}
+                      }}
+                    }} catch (e) {{}}
+                  }}
+
+                  function setButtons(recording, paused, hasText) {{
                     const bRec = document.getElementById('btnRecord');
                     const bPause = document.getElementById('btnPause');
                     const bStop = document.getElementById('btnStop');
+                    const bProc = document.getElementById('btnProcess');
 
                     bRec.disabled = recording;
                     bRec.style.opacity = recording ? '0.5' : '1';
@@ -1329,6 +1359,132 @@ elif nav_choice.startswith("🏠"):
 
                     bStop.disabled = !recording;
                     bStop.style.opacity = recording ? '1' : '0.5';
+
+                    const canProcess = recording || hasText;
+                    bProc.disabled = !canProcess;
+                    bProc.style.opacity = canProcess ? '1' : '0.5';
+                  }}
+
+                  function encodeWav16k(chunks, srcRate) {{
+                    let totalLen = 0;
+                    for (const c of chunks) totalLen += c.length;
+                    const merged = new Float32Array(totalLen);
+                    let offset = 0;
+                    for (const c of chunks) {{
+                      merged.set(c, offset);
+                      offset += c.length;
+                    }}
+
+                    // Check silence
+                    let peak = 0;
+                    for (let i = 0; i < merged.length; i++) {{
+                      const a = Math.abs(merged[i]);
+                      if (a > peak) peak = a;
+                    }}
+                    if (peak < 0.004) return null;
+
+                    // Downsample to 16kHz mono
+                    const targetRate = 16000;
+                    const ratio = srcRate / targetRate;
+                    const outLen = Math.floor(merged.length / ratio);
+                    if (outLen < 8000) return null;
+
+                    const pcm16 = new Int16Array(outLen);
+                    for (let i = 0; i < outLen; i++) {{
+                      const idx = Math.floor(i * ratio);
+                      const s = Math.max(-1, Math.min(1, merged[idx]));
+                      pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                    }}
+
+                    const wavBuf = new ArrayBuffer(44 + pcm16.length * 2);
+                    const view = new DataView(wavBuf);
+                    const writeStr = (off, str) => {{
+                      for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+                    }};
+                    writeStr(0, 'RIFF');
+                    view.setUint32(4, 36 + pcm16.length * 2, true);
+                    writeStr(8, 'WAVE');
+                    writeStr(12, 'fmt ');
+                    view.setUint32(16, 16, true);
+                    view.setUint16(20, 1, true);
+                    view.setUint16(22, 1, true);
+                    view.setUint32(24, targetRate, true);
+                    view.setUint32(28, targetRate * 2, true);
+                    view.setUint16(32, 2, true);
+                    view.setUint16(34, 16, true);
+                    writeStr(36, 'data');
+                    view.setUint32(40, pcm16.length * 2, true);
+                    for (let i = 0; i < pcm16.length; i++) {{
+                      view.setInt16(44 + i * 2, pcm16[i], true);
+                    }}
+                    return new Blob([wavBuf], {{ type: 'audio/wav' }});
+                  }}
+
+                  async function flushAudioChunk(triggerProcessAfter = false) {{
+                    if (pcmBuffer.length === 0) {{
+                      if (triggerProcessAfter) clickParentProcessButton();
+                      return;
+                    }}
+                    if (!groqKey) {{
+                      document.getElementById('recHelp').innerHTML =
+                        '<span style="color:#dc2626;font-weight:600;">⚠️ Paste your Groq API Key in the left sidebar to enable live transcription!</span>';
+                      return;
+                    }}
+                    if (inFlight && !triggerProcessAfter) return;
+
+                    const chunksToSend = pcmBuffer.slice();
+                    pcmBuffer = [];
+                    const wavBlob = encodeWav16k(chunksToSend, sampleRateHz);
+                    if (!wavBlob) {{
+                      if (triggerProcessAfter) clickParentProcessButton();
+                      return;
+                    }}
+
+                    inFlight = true;
+                    const statusEl = document.getElementById('recStatus');
+                    if (isRecording && !isPaused) statusEl.textContent = 'Listening & Transcribing...';
+
+                    try {{
+                      const fd = new FormData();
+                      fd.append('file', wavBlob, 'chunk.wav');
+                      fd.append('model', 'whisper-large-v3-turbo');
+                      fd.append('response_format', 'json');
+
+                      const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {{
+                        method: 'POST',
+                        headers: {{ 'Authorization': 'Bearer ' + groqKey }},
+                        body: fd
+                      }});
+                      if (resp.ok) {{
+                        const data = await resp.json();
+                        const piece = (data.text || '').trim();
+                        if (piece) {{
+                          liveFullText = (liveFullText + ' ' + piece).trim();
+                          syncToStreamlitTextarea(liveFullText);
+                          setButtons(isRecording, isPaused, liveFullText.length > 0);
+                        }}
+                      }}
+                    }} catch (e) {{
+                      console.error('Live STT chunk error:', e);
+                    }} finally {{
+                      inFlight = false;
+                      if (isRecording && !isPaused) statusEl.textContent = 'Recording';
+                      if (triggerProcessAfter) clickParentProcessButton();
+                    }}
+                  }}
+
+                  function clickParentProcessButton() {{
+                    try {{
+                      const parentDoc = window.parent.document;
+                      const btns = parentDoc.querySelectorAll('button');
+                      for (const b of btns) {{
+                        if ((b.innerText || '').includes('Process Lecture & Extract Notes')) {{
+                          b.disabled = false;
+                          b.click();
+                          break;
+                        }}
+                      }}
+                    }} catch (e) {{}}
                   }}
 
                   async function startCapture() {{
@@ -1341,48 +1497,43 @@ elif nav_choice.startswith("🏠"):
                         if (!mediaStream.getAudioTracks().length) {{
                           mediaStream.getTracks().forEach(t => t.stop());
                           statusEl.textContent = 'Error';
-                          helpEl.innerHTML = '<span style="color:#dc2626;font-weight:600;">No tab audio shared! Please click 🔴 Record again and enable "Share tab audio".</span>';
+                          helpEl.innerHTML = '<span style="color:#dc2626;font-weight:600;">No tab audio shared! Click 🔴 Record again and tick "Share tab audio".</span>';
                           return;
                         }}
                       }} else {{
                         mediaStream = await navigator.mediaDevices.getUserMedia({{ audio: true }});
                       }}
 
-                      recordedChunks = [];
-                      const audioOnlyStream = new MediaStream(mediaStream.getAudioTracks());
-                      mediaRecorder = new MediaRecorder(audioOnlyStream);
+                      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                      audioContext = new AudioCtx();
+                      sampleRateHz = audioContext.sampleRate;
+                      const source = audioContext.createMediaStreamSource(mediaStream);
+                      processorNode = audioContext.createScriptProcessor(4096, 1, 1);
 
-                      mediaRecorder.ondataavailable = (e) => {{
-                        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+                      pcmBuffer = [];
+                      processorNode.onaudioprocess = (e) => {{
+                        if (!isRecording || isPaused) return;
+                        const ch = e.inputBuffer.getChannelData(0);
+                        pcmBuffer.push(new Float32Array(ch));
                       }};
 
-                      mediaRecorder.onstop = () => {{
-                        const blob = new Blob(recordedChunks, {{ type: 'audio/webm' }});
-                        const url = URL.createObjectURL(blob);
-                        const player = document.getElementById('audioPlayback');
-                        player.src = url;
-                        player.style.display = 'block';
-
-                        const a = document.createElement('a');
-                        a.style.display = 'none';
-                        a.href = url;
-                        a.download = 'class_recording_' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.webm';
-                        document.body.appendChild(a);
-                        a.click();
-                        helpEl.innerHTML = '<span style="color:#15803d;font-weight:600;">✅ Recording stopped & saved! Upload the downloaded audio file right below to transcribe & click ✨ Process Lecture.</span>';
-                      }};
+                      const silent = audioContext.createGain();
+                      silent.gain.value = 0;
+                      source.connect(processorNode);
+                      processorNode.connect(silent);
+                      silent.connect(audioContext.destination);
 
                       mediaStream.getAudioTracks()[0].onended = () => {{
-                        if (mediaRecorder && mediaRecorder.state !== 'inactive') stopCapture();
+                        if (isRecording) stopCapture(false);
                       }};
 
-                      mediaRecorder.start(1000);
-                      seconds = 0;
+                      isRecording = true;
                       isPaused = false;
+                      seconds = 0;
                       updateTimerDisplay();
                       statusEl.textContent = 'Recording';
-                      helpEl.textContent = 'Listening to class audio... Press ⏸️ Pause anytime or ⏹️ Stop when class ends.';
-                      setButtons(true, false);
+                      helpEl.innerHTML = '🎙️ <strong>Listening live...</strong> Speech is transcribed into the box below every 5 seconds.';
+                      setButtons(true, false, liveFullText.length > 0);
 
                       timerInterval = setInterval(() => {{
                         if (!isPaused) {{
@@ -1390,6 +1541,10 @@ elif nav_choice.startswith("🏠"):
                           updateTimerDisplay();
                         }}
                       }}, 1000);
+
+                      chunkInterval = setInterval(() => {{
+                        if (!isPaused) flushAudioChunk(false);
+                      }}, 5000);
                     }} catch (err) {{
                       statusEl.textContent = 'Error';
                       helpEl.innerHTML = '<span style="color:#dc2626;">Could not start recording: ' + err.message + '</span>';
@@ -1397,122 +1552,41 @@ elif nav_choice.startswith("🏠"):
                   }}
 
                   function togglePause() {{
-                    if (!mediaRecorder) return;
-                    const statusEl = document.getElementById('recStatus');
-                    if (!isPaused) {{
-                      mediaRecorder.pause();
-                      isPaused = true;
-                      statusEl.textContent = 'Paused';
-                      setButtons(true, true);
-                    }} else {{
-                      mediaRecorder.resume();
-                      isPaused = false;
-                      statusEl.textContent = 'Recording';
-                      setButtons(true, false);
-                    }}
+                    if (!isRecording) return;
+                    isPaused = !isPaused;
+                    document.getElementById('recStatus').textContent = isPaused ? 'Paused' : 'Recording';
+                    setButtons(true, isPaused, liveFullText.length > 0);
                   }}
 
-                  function stopCapture() {{
-                    clearInterval(timerInterval);
-                    if (mediaRecorder && mediaRecorder.state !== 'inactive') {{
-                      mediaRecorder.stop();
-                    }}
-                    if (mediaStream) {{
-                      mediaStream.getTracks().forEach(t => t.stop());
-                    }}
+                  async function stopCapture(processAfter = false) {{
+                    isRecording = false;
                     isPaused = false;
+                    clearInterval(timerInterval);
+                    clearInterval(chunkInterval);
+                    document.getElementById('recStatus').textContent = 'Finishing transcript...';
+                    setButtons(false, false, liveFullText.length > 0);
+
+                    if (processorNode) {{ try {{ processorNode.disconnect(); }} catch(e) {{}} }}
+                    if (audioContext) {{ try {{ audioContext.close(); }} catch(e) {{}} }}
+                    if (mediaStream) {{ mediaStream.getTracks().forEach(t => t.stop()); }}
+
+                    await flushAudioChunk(processAfter);
                     document.getElementById('recStatus').textContent = 'Completed';
-                    setButtons(false, false);
+                    document.getElementById('recHelp').innerHTML =
+                      '<span style="color:#15803d;font-weight:600;">✅ Transcript captured! Click ✨ Process Lecture & Extract Notes below to generate study notes.</span>';
+                  }}
+
+                  async function stopAndProcess() {{
+                    if (isRecording) {{
+                      await stopCapture(true);
+                    }} else {{
+                      clickParentProcessButton();
+                    }}
                   }}
                 </script>
                 """,
-                height=195,
+                height=155,
             )
-
-            uploaded_cloud_rec = st.file_uploader(
-                "Load Recorded Class Audio (.webm, .wav, .mp3, .m4a, .ogg) or Drop Any Class Recording",
-                type=["webm", "wav", "mp3", "m4a", "ogg"],
-                key="cloud_rec_uploader",
-            )
-
-            cc1, cc2 = st.columns(2)
-            with cc1:
-                if st.button(
-                    "🗣️ Transcribe Recording",
-                    use_container_width=True,
-                    disabled=uploaded_cloud_rec is None,
-                    key="cloud_transcribe_btn",
-                ):
-                    with st.spinner("Transcribing class recording with Groq Whisper..."):
-                        try:
-                            b_bytes = uploaded_cloud_rec.getvalue()
-                            fname = getattr(uploaded_cloud_rec, "name", "recording.webm")
-                            ext = os.path.splitext(fname)[1] or ".webm"
-                            if engine_mode == "cloud" and groq_api_key.strip():
-                                t_out = transcribe_audio_groq(b_bytes, fname, groq_api_key)
-                            else:
-                                t_out = transcribe_audio_locally(
-                                    b_bytes, file_suffix=ext, model_size=whisper_size
-                                )
-                            if t_out:
-                                st.session_state.live_transcript_draft = (
-                                    f"{st.session_state.live_transcript_draft} {t_out}".strip()
-                                )
-                                st.success("Transcribed! Click '✨ Process Lecture' to generate study notes.")
-                                st.rerun()
-                            else:
-                                st.warning("No speech detected in the audio.")
-                        except Exception as err:
-                            st.error(f"Transcription error: {err}")
-            with cc2:
-                if st.button(
-                    "✨ Process Lecture",
-                    key="cloud_process_lecture_btn",
-                    type="primary",
-                    use_container_width=True,
-                    disabled=uploaded_cloud_rec is None
-                    and not st.session_state.live_transcript_draft.strip(),
-                ):
-                    prog_box = st.empty()
-                    try:
-                        draft_text = st.session_state.live_transcript_draft.strip()
-                        if uploaded_cloud_rec is not None and not draft_text:
-                            prog_box.info("⚡ Transcribing class recording...")
-                            b_bytes = uploaded_cloud_rec.getvalue()
-                            fname = getattr(uploaded_cloud_rec, "name", "recording.webm")
-                            ext = os.path.splitext(fname)[1] or ".webm"
-                            if engine_mode == "cloud" and groq_api_key.strip():
-                                draft_text = transcribe_audio_groq(b_bytes, fname, groq_api_key)
-                            else:
-                                draft_text = transcribe_audio_locally(
-                                    b_bytes, file_suffix=ext, model_size=whisper_size
-                                )
-                        if not draft_text:
-                            st.warning("No speech was captured yet to process.")
-                        else:
-                            analysis = process_lecture_ai(
-                                engine_mode=engine_mode,
-                                groq_api_key=groq_api_key,
-                                groq_model=groq_model,
-                                ollama_url=ollama_url,
-                                ollama_model=local_model,
-                                transcript=draft_text,
-                                suggested_title=rec_title,
-                                suggested_course=rec_course,
-                                progress_placeholder=prog_box,
-                            )
-                            rec = add_lecture_record(
-                                title=rec_title,
-                                course=rec_course,
-                                source="recording",
-                                transcript=draft_text,
-                                analysis=analysis,
-                            )
-                            st.session_state.live_transcript_draft = ""
-                            st.session_state.selected_lecture_id = rec["id"]
-                            st.rerun()
-                    except Exception as err:
-                        st.error(f"Processing failed: {err}")
 
         if recorder.is_recording:
             live_now = recorder.get_transcript()
