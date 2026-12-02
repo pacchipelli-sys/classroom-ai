@@ -840,6 +840,15 @@ if "initialized" not in st.session_state:
     st.session_state.live_recorder = LiveAudioCaptureManager()
     st.session_state.initialized = True
 
+# Pick up transcript synced from browser recorder query param if present
+if "captured_txt" in st.query_params:
+    incoming_txt = str(st.query_params["captured_txt"]).strip()
+    if incoming_txt:
+        st.session_state.live_transcript_draft = incoming_txt
+    try:
+        del st.query_params["captured_txt"]
+    except Exception:
+        pass
 
 def add_lecture_record(
     title: str,
@@ -1384,11 +1393,15 @@ elif nav_choice.startswith("🏠"):
                       for (const ta of areas) {{
                         const aria = (ta.getAttribute('aria-label') || '').toLowerCase();
                         if (aria.includes('live class transcript')) {{
+                          const lastVal = ta.value;
                           const setter = Object.getOwnPropertyDescriptor(window.parent.HTMLTextAreaElement.prototype, 'value').set;
                           setter.call(ta, textVal);
+                          const tracker = ta._valueTracker;
+                          if (tracker) {{
+                            tracker.setValue(lastVal);
+                          }}
                           ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
                           ta.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                          ta.dispatchEvent(new FocusEvent('blur', {{ bubbles: true }}));
                           ta.scrollTop = ta.scrollHeight;
                           break;
                         }}
@@ -1534,15 +1547,13 @@ elif nav_choice.startswith("🏠"):
                         for (const b of btns) {{
                           if ((b.innerText || '').includes('Process Lecture & Extract Notes')) {{
                             b.disabled = false;
+                            b.removeAttribute('disabled');
                             b.click();
-                            break;
+                            return;
                           }}
                         }}
                       }} catch (e) {{}}
-                    }}, 250);
-                  }}
-                      }}
-                    }} catch (e) {{}}
+                    }}, 350);
                   }}
 
                   async function startCapture() {{
