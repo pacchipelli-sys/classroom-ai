@@ -476,7 +476,7 @@ def process_lecture_ai(
     suggested_course: str = "",
     progress_placeholder=None,
 ) -> LectureAnalysisSchema:
-    """Processes short or 20–90+ minute lectures via Groq Cloud or Local Ollama."""
+    """Processes short or 20–90+ minute lectures via Groq Cloud or Local Ollama with a visual progress bar."""
     if not transcript.strip():
         raise ValueError("Transcript is empty.")
 
@@ -484,8 +484,21 @@ def process_lecture_ai(
     if use_cloud and not groq_api_key.strip():
         raise ValueError("Please enter your Groq API key in the sidebar (or Streamlit Secrets).")
 
+    progress_bar = None
+    status_box = None
+    if progress_placeholder is not None:
+        with progress_placeholder.container():
+            progress_bar = st.progress(0, text="Initializing lecture analysis...")
+            status_box = st.empty()
+
+    def _set_progress(pct: int, text: str):
+        if progress_bar is not None:
+            progress_bar.progress(max(0, min(100, int(pct))), text=text)
+        if status_box is not None:
+            status_box.info(text)
+
     def _run_llm(prompt_text: str, lbl: str = "", show_prog: bool = True) -> str:
-        ph = progress_placeholder if show_prog else None
+        ph = status_box if show_prog else None
         if use_cloud:
             return call_groq_chat(groq_api_key, groq_model, prompt_text, ph, lbl)
         return call_local_ollama(ollama_url, ollama_model, prompt_text, ph, lbl)
@@ -494,6 +507,7 @@ def process_lecture_ai(
     chunks = split_transcript_chunks(transcript, max_chars=24000 if use_cloud else 14000)
 
     if len(chunks) == 1:
+        _set_progress(25, f"⚡ Extracting summary, study notes & assignments ({len(transcript.split()):,} words)...")
         prompt = (
             "Summarize this lecture into compact valid JSON.\n"
             f"Title hint: '{suggested_title}'. Course hint: '{suggested_course}'.\n"
@@ -507,11 +521,12 @@ def process_lecture_ai(
             f"Transcript:\n{chunks[0]}"
         )
         raw_text = _run_llm(prompt)
+        _set_progress(85, "🧩 Structuring notes, key takeaways & assignments...")
     else:
-        if progress_placeholder is not None:
-            progress_placeholder.info(
-                f"⚡ **Processing {len(chunks)} lecture parts** ({len(transcript.split()):,} words total)..."
-            )
+        _set_progress(
+            10,
+            f"⚡ Splitting lecture into {len(chunks)} parts ({len(transcript.split()):,} words total)...",
+        )
 
         def _process_part(idx_and_chunk: tuple) -> tuple:
             idx, chunk = idx_and_chunk
@@ -547,16 +562,18 @@ def process_lecture_ai(
             for future in concurrent.futures.as_completed(futures):
                 done_count += 1
                 section_results.append(future.result())
-                if progress_placeholder is not None:
-                    elapsed = time.time() - overall_start
-                    progress_placeholder.info(
-                        f"⚡ **Processed {done_count} of {len(chunks)} parts** ({elapsed:.1f}s elapsed)..."
-                    )
+                elapsed = time.time() - overall_start
+                pct = 10 + int((done_count / len(chunks)) * 65)
+                _set_progress(
+                    pct,
+                    f"⚡ Processed {done_count} of {len(chunks)} parts ({elapsed:.1f}s elapsed)...",
+                )
 
         section_results.sort(key=lambda x: x[0])
         section_digests = [r[1] for r in section_results]
         extracted_assignments = [a for r in section_results for a in r[2]]
 
+        _set_progress(80, "🔗 Merging all lecture sections into unified study notes...")
         combined_digest = "\n\n".join(section_digests)
         reduce_prompt = (
             "Combine these sequential lecture section notes into one unified, well-structured JSON lecture record.\n"
@@ -571,7 +588,7 @@ def process_lecture_ai(
             "Rules: Deduplicate assignments. Never invent deadlines.\n\n"
             f"Section Notes:\n{combined_digest[:24000]}"
         )
-        raw_text = _run_llm(reduce_prompt, lbl="Final Merge")
+        raw_text = _run_llm(reduce_prompt, lbl="Final Merge", show_prog=False)
 
     if not raw_text:
         raise RuntimeError("AI model returned an empty response.")
@@ -582,28 +599,11 @@ def process_lecture_ai(
     if suggested_course.strip() and not parsed_dict.get("course"):
         parsed_dict["course"] = suggested_course.strip()
 
-    return LectureAnalysisSchema.model_validate(parsed_dict)
-
-
-# ==============================================================================
-# WINDOWS AUDIO DEVICE LISTING & LIVE LOOPBACK CAPTURE MANAGER
-# ==============================================================================
-
-
-def list_audio_devices(include_loopback: bool = True) -> List[str]:
-    """Lists Windows audio output (loopback) or microphone devices safely."""
-    if os.name != "nt":
-        return []
-    devices: List[str] = []
-    if include_loopback:
-        devices.append("⭐ Active Windows Output (Speakers / Wired / Bluetooth Auto)")
-    try:
-        import pyaudiowpatch as pyaudio
-
-        p = pyaudio.PyAudio()
-        try:
-            wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
-            for idx in range(p.get_device_count()):
+    result = LectureAnalysisSchema.model_validate(parsed_dict)
+    total_elapsed = time.time() - overall_start
+    _set_progress(100, f"✅ Lecture processed in {total_elapsed:.1f}s! Opening notes...")
+    time.sleep(0.35)
+    return result
                 dev = p.get_device_info_by_index(idx)
                 if dev.get("hostApi") != wasapi_info["index"]:
                     continue
@@ -1362,6 +1362,11 @@ elif nav_choice.startswith("🏠"):
                   <div id="recHelp" style="margin-top:10px; font-size:12.5px; opacity:0.85;">
                     Press <strong>🔴 Record</strong> to capture voice and write the live transcript automatically every 5 seconds.
                   </div>
+                  <div id="recProgWrap" style="display:none; margin-top:10px;">
+                    <div style="width:100%; height:7px; border-radius:999px; background:rgba(128,128,128,0.2); overflow:hidden;">
+                      <div id="recProgFill" style="width:15%; height:100%; background:#15803d; transition:width 0.35s ease;"></div>
+                    </div>
+                  </div>
                 </div>
 
                 <script>
@@ -1540,6 +1545,17 @@ elif nav_choice.startswith("🏠"):
 
                   function clickParentProcessButton() {{
                     syncToStreamlitTextarea(liveFullText);
+                    const statusEl = document.getElementById('recStatus');
+                    const helpEl = document.getElementById('recHelp');
+                    const progWrap = document.getElementById('recProgWrap');
+                    const progFill = document.getElementById('recProgFill');
+                    if (statusEl) statusEl.textContent = 'Processing Lecture...';
+                    if (helpEl) helpEl.innerHTML = '<span style="color:#15803d;font-weight:600;">⚡ Generating summary, study notes & assignments...</span>';
+                    if (progWrap && progFill) {{
+                      progWrap.style.display = 'block';
+                      progFill.style.width = '45%';
+                      setTimeout(() => {{ progFill.style.width = '80%'; }}, 700);
+                    }}
                     setTimeout(() => {{
                       try {{
                         const parentDoc = window.parent.document;
