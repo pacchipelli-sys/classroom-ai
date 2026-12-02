@@ -213,6 +213,55 @@ def resample_to_16k_mono(audio_data: np.ndarray, src_rate: int) -> np.ndarray:
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_AUDIO_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+
+
+def get_available_groq_models(api_key: str) -> List[str]:
+    """Fetches active chat models available on the user's Groq API key."""
+    fallback = [
+        "llama-3.1-8b-instant",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3-32b",
+    ]
+    if not api_key.strip():
+        return fallback
+    try:
+        req = urllib.request.Request(
+            GROQ_MODELS_URL,
+            headers={
+                "Authorization": f"Bearer {api_key.strip()}",
+                "User-Agent": "ClassroomAI/1.0",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [
+                m["id"]
+                for m in data.get("data", [])
+                if "id" in m
+                and not any(
+                    skip in m["id"].lower()
+                    for skip in ("whisper", "guard", "tts", "playai", "embed")
+                )
+            ]
+            if models:
+                # Prioritize fast, reliable general-purpose models at top
+                preferred = [
+                    "openai/gpt-oss-120b",
+                    "llama-3.1-8b-instant",
+                    "qwen/qwen3-32b",
+                    "openai/gpt-oss-20b",
+                    "llama-3.3-70b-versatile",
+                ]
+                ordered = [m for m in preferred if m in models] + [
+                    m for m in sorted(models) if m not in preferred
+                ]
+                return ordered
+    except Exception:
+        pass
+    return fallback
 
 
 def get_default_groq_key() -> str:
@@ -897,13 +946,14 @@ with st.sidebar:
             placeholder="gsk_...",
             help="Loaded automatically from Streamlit Secrets if configured.",
         )
+        available_groq_models = get_available_groq_models(groq_api_key)
         groq_model = st.selectbox(
             "Groq Cloud Model",
-            options=["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+            options=available_groq_models,
             index=0,
         )
         if groq_api_key.strip():
-            st.success("🟢 Groq Cloud Ready (Works 24/7 anywhere)")
+            st.success(f"🟢 Groq Cloud Ready ({len(available_groq_models)} models active)")
         else:
             st.warning("🟡 Paste your `gsk_...` key above")
     else:
