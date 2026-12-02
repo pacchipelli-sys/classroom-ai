@@ -1072,7 +1072,7 @@ if selected_lecture is not None:
         st.text_area(
             "Saved Transcript",
             value=selected_lecture["transcript"],
-            height=420,
+            height=340,
             disabled=True,
         )
 
@@ -1083,24 +1083,28 @@ if selected_lecture is not None:
             if a.get("lecture_id") == selected_lecture["id"]
         ]
         if not lec_tasks:
-            st.info("No assignments extracted from this lecture.")
+            st.info("No assignments extracted for this lecture.")
         else:
-            for task in lec_tasks:
+            for t in lec_tasks:
                 checked = st.checkbox(
-                    f"**{task['title']}** ({task['priority']} priority)"
-                    + (f" — Due: {task['due_date']}" if task.get("due_date") else ""),
-                    value=task.get("done", False),
-                    key=f"detail_task_{task['id']}",
+                    f"**{t['title']}** ({t['priority'].upper()})",
+                    value=t.get("done", False),
+                    key=f"lec_task_{t['id']}",
                 )
-                if checked != task.get("done", False):
-                    task["done"] = checked
+                if checked != t.get("done", False):
+                    t["done"] = checked
                     save_workspace_data(
                         st.session_state.lectures, st.session_state.assignments
                     )
+                    st.rerun()
+                st.caption(
+                    f"{t.get('details', '')}"
+                    + (f" — Due: **{t['due_date']}**" if t.get("due_date") else "")
+                )
 
 
 # ==============================================================================
-# VIEW 2: HOME (CAPTURE & UPLOAD)
+# VIEW 2: HOME — CAPTURE & UPLOAD
 # ==============================================================================
 
 elif nav_choice.startswith("🏠"):
@@ -1114,21 +1118,23 @@ elif nav_choice.startswith("🏠"):
     )
 
     with mode_tab1:
-        col_t, col_c = st.columns(2)
-        with col_t:
+        col1, col2 = st.columns(2)
+        with col1:
             rec_title = st.text_input(
                 "Lecture Title (Optional)",
                 placeholder="e.g., Operating Systems — Deadlocks",
             )
-        with col_c:
+        with col2:
             rec_course = st.text_input(
                 "Course Name (Optional)",
                 placeholder="e.g., CS-301 Operating Systems",
             )
 
-        # Windows Laptop System Audio Loopback (Top-level main controls)
+        # Audio Capture & Main Record / Stop / Process Lecture Controls (Always visible on Cloud & Laptop)
         recorder: LiveAudioCaptureManager = st.session_state.live_recorder
-        if os.name == "nt":
+        is_windows = os.name == "nt"
+
+        if is_windows:
             listen_source = st.radio(
                 "Audio Capture Mode",
                 options=[
@@ -1159,7 +1165,7 @@ elif nav_choice.startswith("🏠"):
             c1, c2, c3, c4 = st.columns(4)
             with c1:
                 if st.button(
-                    "🔴 Start Recording",
+                    "🔴 Record",
                     type="primary" if not recorder.is_recording else "secondary",
                     use_container_width=True,
                     disabled=recorder.is_recording,
@@ -1182,7 +1188,7 @@ elif nav_choice.startswith("🏠"):
                     st.rerun()
             with c3:
                 if st.button(
-                    "⏹️ Stop Recording",
+                    "⏹️ Stop",
                     use_container_width=True,
                     disabled=not recorder.is_recording,
                 ):
@@ -1193,7 +1199,8 @@ elif nav_choice.startswith("🏠"):
                     st.rerun()
             with c4:
                 if st.button(
-                    "✨ Stop & Process Lecture",
+                    "✨ Process Lecture",
+                    key="win_process_lecture_btn",
                     type="primary",
                     use_container_width=True,
                     disabled=not recorder.is_recording
@@ -1234,6 +1241,83 @@ elif nav_choice.startswith("🏠"):
 
             if recorder.error_msg:
                 st.error(recorder.error_msg)
+        else:
+            # Cloud / Phone / Tablet Browser Audio Recorder with Record, Stop & Process Lecture
+            st.markdown("**🎙️ Live Class Recorder (Click the red mic to Record, click Stop when done)**")
+            cloud_audio = st.audio_input("Record class audio")
+            cc1, cc2 = st.columns(2)
+            with cc1:
+                if st.button(
+                    "⏹️ Stop & Transcribe Audio",
+                    use_container_width=True,
+                    disabled=cloud_audio is None,
+                ):
+                    with st.spinner("Transcribing recorded audio..."):
+                        try:
+                            b_bytes = cloud_audio.getvalue()
+                            if engine_mode == "cloud" and groq_api_key.strip():
+                                t_out = transcribe_audio_groq(b_bytes, "recording.wav", groq_api_key)
+                            else:
+                                t_out = transcribe_audio_locally(
+                                    b_bytes, file_suffix=".wav", model_size=whisper_size
+                                )
+                            if t_out:
+                                st.session_state.live_transcript_draft = (
+                                    f"{st.session_state.live_transcript_draft} {t_out}".strip()
+                                )
+                                st.success("Audio transcribed! Click 'Process Lecture' to generate notes.")
+                                st.rerun()
+                            else:
+                                st.warning("No speech detected in the recording.")
+                        except Exception as err:
+                            st.error(f"Transcription error: {err}")
+            with cc2:
+                if st.button(
+                    "✨ Process Lecture",
+                    key="cloud_process_lecture_btn",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=cloud_audio is None
+                    and not st.session_state.live_transcript_draft.strip(),
+                ):
+                    prog_box = st.empty()
+                    try:
+                        draft_text = st.session_state.live_transcript_draft.strip()
+                        if cloud_audio is not None and not draft_text:
+                            prog_box.info("⚡ Transcribing class recording...")
+                            b_bytes = cloud_audio.getvalue()
+                            if engine_mode == "cloud" and groq_api_key.strip():
+                                draft_text = transcribe_audio_groq(b_bytes, "recording.wav", groq_api_key)
+                            else:
+                                draft_text = transcribe_audio_locally(
+                                    b_bytes, file_suffix=".wav", model_size=whisper_size
+                                )
+                        if not draft_text:
+                            st.warning("No speech was captured yet to process.")
+                        else:
+                            analysis = process_lecture_ai(
+                                engine_mode=engine_mode,
+                                groq_api_key=groq_api_key,
+                                groq_model=groq_model,
+                                ollama_url=ollama_url,
+                                ollama_model=local_model,
+                                transcript=draft_text,
+                                suggested_title=rec_title,
+                                suggested_course=rec_course,
+                                progress_placeholder=prog_box,
+                            )
+                            rec = add_lecture_record(
+                                title=rec_title,
+                                course=rec_course,
+                                source="recording",
+                                transcript=draft_text,
+                                analysis=analysis,
+                            )
+                            st.session_state.live_transcript_draft = ""
+                            st.session_state.selected_lecture_id = rec["id"]
+                            st.rerun()
+                    except Exception as err:
+                        st.error(f"Processing failed: {err}")
 
         if recorder.is_recording:
             live_now = recorder.get_transcript()
@@ -1241,36 +1325,14 @@ elif nav_choice.startswith("🏠"):
                 st.session_state.live_transcript_draft = live_now
 
         st.session_state.live_transcript_draft = st.text_area(
-            "Live Class Transcript (Updates automatically every few seconds while listening)",
+            "Live Class Transcript (Updates automatically while listening)",
             value=st.session_state.live_transcript_draft,
             height=220,
-            placeholder="Click 'Start Recording' to listen to your Zoom/Meet/Teams class audio or microphone...",
+            placeholder="Click 'Record' to capture class audio, then 'Stop' and 'Process Lecture'...",
         )
 
-        # Phone / Tablet / Browser Microphone Recorder & File Upload (Collapsed neatly below)
-        with st.expander("📱 Phone / Tablet Mic Recording & Audio File Upload (.wav, .mp3, .m4a, .ogg)"):
-            browser_audio = st.audio_input("Tap the microphone to record class audio on phone/tablet")
-            if browser_audio is not None and st.button("🗣️ Transcribe Browser Recording"):
-                with st.spinner("Transcribing recording..."):
-                    try:
-                        b_bytes = browser_audio.getvalue()
-                        if engine_mode == "cloud" and groq_api_key.strip():
-                            t_out = transcribe_audio_groq(b_bytes, "recording.wav", groq_api_key)
-                        else:
-                            t_out = transcribe_audio_locally(
-                                b_bytes, file_suffix=".wav", model_size=whisper_size
-                            )
-                        if t_out:
-                            st.session_state.live_transcript_draft = (
-                                f"{st.session_state.live_transcript_draft} {t_out}".strip()
-                            )
-                            st.success("Recording transcribed!")
-                            st.rerun()
-                        else:
-                            st.warning("No speech detected in recording.")
-                    except Exception as err:
-                        st.error(f"Transcription error: {err}")
-
+        # Audio File Upload (.wav, .mp3, .m4a, .ogg)
+        with st.expander("📁 Upload Recorded Class Audio File (.wav, .mp3, .m4a, .ogg)"):
             uploaded_audio = st.file_uploader(
                 "Upload a recorded class audio file (.wav, .mp3, .m4a, .ogg)",
                 type=["wav", "mp3", "m4a", "ogg"],
@@ -1409,7 +1471,10 @@ elif nav_choice.startswith("🏠"):
 
         with btn_col2:
             if st.button(
-                "✨ Process Lecture", type="primary", use_container_width=True
+                "✨ Process Lecture",
+                key="paste_process_lecture_btn",
+                type="primary",
+                use_container_width=True,
             ):
                 if not transcript_input.strip():
                     st.error("Please paste or upload a transcript first.")
