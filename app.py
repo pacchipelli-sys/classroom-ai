@@ -1387,6 +1387,8 @@ elif nav_choice.startswith("🏠"):
                           const setter = Object.getOwnPropertyDescriptor(window.parent.HTMLTextAreaElement.prototype, 'value').set;
                           setter.call(ta, textVal);
                           ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                          ta.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                          ta.dispatchEvent(new FocusEvent('blur', {{ bubbles: true }}));
                           ta.scrollTop = ta.scrollHeight;
                           break;
                         }}
@@ -1524,15 +1526,21 @@ elif nav_choice.startswith("🏠"):
                   }}
 
                   function clickParentProcessButton() {{
-                    try {{
-                      const parentDoc = window.parent.document;
-                      const btns = parentDoc.querySelectorAll('button');
-                      for (const b of btns) {{
-                        if ((b.innerText || '').includes('Process Lecture & Extract Notes')) {{
-                          b.disabled = false;
-                          b.click();
-                          break;
+                    syncToStreamlitTextarea(liveFullText);
+                    setTimeout(() => {{
+                      try {{
+                        const parentDoc = window.parent.document;
+                        const btns = parentDoc.querySelectorAll('button');
+                        for (const b of btns) {{
+                          if ((b.innerText || '').includes('Process Lecture & Extract Notes')) {{
+                            b.disabled = false;
+                            b.click();
+                            break;
+                          }}
                         }}
+                      }} catch (e) {{}}
+                    }}, 250);
+                  }}
                       }}
                     }} catch (e) {{}}
                   }}
