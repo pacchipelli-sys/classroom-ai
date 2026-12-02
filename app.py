@@ -15,6 +15,7 @@ from typing import List, Optional
 
 import numpy as np
 import streamlit as st
+import streamlit.components.v1 as components
 from pydantic import BaseModel, Field
 
 # ==============================================================================
@@ -1242,33 +1243,225 @@ elif nav_choice.startswith("🏠"):
             if recorder.error_msg:
                 st.error(recorder.error_msg)
         else:
-            # Cloud / Phone / Tablet Browser Audio Recorder with Record, Stop & Process Lecture
-            st.markdown("**🎙️ Live Class Recorder (Click the red mic to Record, click Stop when done)**")
-            cloud_audio = st.audio_input("Record class audio")
+            # Cloud / Browser Mode: Interactive Browser Recorder with Record, Pause, Stop & Process Lecture
+            listen_source_cloud = st.radio(
+                "Audio Capture Mode",
+                options=[
+                    "🖥️ Online Class Tab Audio (Zoom / Meet / Teams — Works with Bluetooth & Headphones)",
+                    "🎤 Microphone (In-Person Class / Phone / Tablet)",
+                ],
+                horizontal=True,
+                key="cloud_listen_source",
+            )
+            cloud_capture_kind = "tab" if listen_source_cloud.startswith("🖥️") else "mic"
+
+            if cloud_capture_kind == "tab":
+                st.caption(
+                    "💡 Click **🔴 Record**, select your **Zoom / Google Meet / Teams** browser tab (or screen), and tick **'Share tab audio'**."
+                )
+
+            # Embedded Web Audio Recorder with 🔴 Record, ⏸️ Pause, ⏹️ Stop, and auto-download WAV
+            components.html(
+                f"""
+                <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                            border: 1px solid rgba(128,128,128,0.28); border-radius: 12px; padding: 14px 16px;
+                            background: rgba(128,128,128,0.04);">
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+                    <div>
+                      <span style="font-weight:600; font-size:14px;">Status: </span>
+                      <code id="recStatus" style="padding:2px 8px; border-radius:6px; background:rgba(128,128,128,0.15);">Ready</code>
+                      <span style="margin-left:12px; font-weight:600; font-size:14px;">Timer: </span>
+                      <code id="recTimer" style="padding:2px 8px; border-radius:6px; background:rgba(128,128,128,0.15);">00:00</code>
+                    </div>
+                    <span style="font-size:12px; opacity:0.75;">Mode: {'Tab / System Audio' if cloud_capture_kind == 'tab' else 'Microphone'}</span>
+                  </div>
+
+                  <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:10px;">
+                    <button id="btnRecord" onclick="startCapture()"
+                      style="padding:10px 14px; border:none; border-radius:8px; background:#dc2626; color:#fff;
+                             font-weight:600; font-size:14px; cursor:pointer;">
+                      🔴 Record
+                    </button>
+                    <button id="btnPause" onclick="togglePause()" disabled
+                      style="padding:10px 14px; border:1px solid rgba(128,128,128,0.35); border-radius:8px;
+                             background:transparent; color:inherit; font-weight:600; font-size:14px; cursor:pointer; opacity:0.5;">
+                      ⏸️ Pause
+                    </button>
+                    <button id="btnStop" onclick="stopCapture()" disabled
+                      style="padding:10px 14px; border:1px solid rgba(128,128,128,0.35); border-radius:8px;
+                             background:transparent; color:inherit; font-weight:600; font-size:14px; cursor:pointer; opacity:0.5;">
+                      ⏹️ Stop
+                    </button>
+                  </div>
+
+                  <div id="recHelp" style="margin-top:10px; font-size:12.5px; opacity:0.85;">
+                    Press <strong>🔴 Record</strong> to start capturing your class audio. When finished, press <strong>⏹️ Stop</strong> — your recording saves automatically so you can drop it below or click <strong>✨ Process Lecture</strong>.
+                  </div>
+                  <audio id="audioPlayback" controls style="display:none; width:100%; margin-top:10px; height:36px;"></audio>
+                </div>
+
+                <script>
+                  let mediaStream = null;
+                  let mediaRecorder = null;
+                  let recordedChunks = [];
+                  let timerInterval = null;
+                  let seconds = 0;
+                  let isPaused = false;
+                  const captureKind = "{cloud_capture_kind}";
+
+                  function updateTimerDisplay() {{
+                    const m = String(Math.floor(seconds / 60)).padStart(2, '0');
+                    const s = String(seconds % 60).padStart(2, '0');
+                    document.getElementById('recTimer').textContent = m + ':' + s;
+                  }}
+
+                  function setButtons(recording, paused) {{
+                    const bRec = document.getElementById('btnRecord');
+                    const bPause = document.getElementById('btnPause');
+                    const bStop = document.getElementById('btnStop');
+
+                    bRec.disabled = recording;
+                    bRec.style.opacity = recording ? '0.5' : '1';
+
+                    bPause.disabled = !recording;
+                    bPause.style.opacity = recording ? '1' : '0.5';
+                    bPause.textContent = paused ? '▶️ Resume' : '⏸️ Pause';
+
+                    bStop.disabled = !recording;
+                    bStop.style.opacity = recording ? '1' : '0.5';
+                  }}
+
+                  async function startCapture() {{
+                    const statusEl = document.getElementById('recStatus');
+                    const helpEl = document.getElementById('recHelp');
+                    try {{
+                      statusEl.textContent = 'Requesting permission...';
+                      if (captureKind === 'tab') {{
+                        mediaStream = await navigator.mediaDevices.getDisplayMedia({{ video: true, audio: true }});
+                        if (!mediaStream.getAudioTracks().length) {{
+                          mediaStream.getTracks().forEach(t => t.stop());
+                          statusEl.textContent = 'Error';
+                          helpEl.innerHTML = '<span style="color:#dc2626;font-weight:600;">No tab audio shared! Please click 🔴 Record again and enable "Share tab audio".</span>';
+                          return;
+                        }}
+                      }} else {{
+                        mediaStream = await navigator.mediaDevices.getUserMedia({{ audio: true }});
+                      }}
+
+                      recordedChunks = [];
+                      const audioOnlyStream = new MediaStream(mediaStream.getAudioTracks());
+                      mediaRecorder = new MediaRecorder(audioOnlyStream);
+
+                      mediaRecorder.ondataavailable = (e) => {{
+                        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+                      }};
+
+                      mediaRecorder.onstop = () => {{
+                        const blob = new Blob(recordedChunks, {{ type: 'audio/webm' }});
+                        const url = URL.createObjectURL(blob);
+                        const player = document.getElementById('audioPlayback');
+                        player.src = url;
+                        player.style.display = 'block';
+
+                        const a = document.createElement('a');
+                        a.style.display = 'none';
+                        a.href = url;
+                        a.download = 'class_recording_' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.webm';
+                        document.body.appendChild(a);
+                        a.click();
+                        helpEl.innerHTML = '<span style="color:#15803d;font-weight:600;">✅ Recording stopped & saved! Upload the downloaded audio file right below to transcribe & click ✨ Process Lecture.</span>';
+                      }};
+
+                      mediaStream.getAudioTracks()[0].onended = () => {{
+                        if (mediaRecorder && mediaRecorder.state !== 'inactive') stopCapture();
+                      }};
+
+                      mediaRecorder.start(1000);
+                      seconds = 0;
+                      isPaused = false;
+                      updateTimerDisplay();
+                      statusEl.textContent = 'Recording';
+                      helpEl.textContent = 'Listening to class audio... Press ⏸️ Pause anytime or ⏹️ Stop when class ends.';
+                      setButtons(true, false);
+
+                      timerInterval = setInterval(() => {{
+                        if (!isPaused) {{
+                          seconds++;
+                          updateTimerDisplay();
+                        }}
+                      }}, 1000);
+                    }} catch (err) {{
+                      statusEl.textContent = 'Error';
+                      helpEl.innerHTML = '<span style="color:#dc2626;">Could not start recording: ' + err.message + '</span>';
+                    }}
+                  }}
+
+                  function togglePause() {{
+                    if (!mediaRecorder) return;
+                    const statusEl = document.getElementById('recStatus');
+                    if (!isPaused) {{
+                      mediaRecorder.pause();
+                      isPaused = true;
+                      statusEl.textContent = 'Paused';
+                      setButtons(true, true);
+                    }} else {{
+                      mediaRecorder.resume();
+                      isPaused = false;
+                      statusEl.textContent = 'Recording';
+                      setButtons(true, false);
+                    }}
+                  }}
+
+                  function stopCapture() {{
+                    clearInterval(timerInterval);
+                    if (mediaRecorder && mediaRecorder.state !== 'inactive') {{
+                      mediaRecorder.stop();
+                    }}
+                    if (mediaStream) {{
+                      mediaStream.getTracks().forEach(t => t.stop());
+                    }}
+                    isPaused = false;
+                    document.getElementById('recStatus').textContent = 'Completed';
+                    setButtons(false, false);
+                  }}
+                </script>
+                """,
+                height=195,
+            )
+
+            uploaded_cloud_rec = st.file_uploader(
+                "Load Recorded Class Audio (.webm, .wav, .mp3, .m4a, .ogg) or Drop Any Class Recording",
+                type=["webm", "wav", "mp3", "m4a", "ogg"],
+                key="cloud_rec_uploader",
+            )
+
             cc1, cc2 = st.columns(2)
             with cc1:
                 if st.button(
-                    "⏹️ Stop & Transcribe Audio",
+                    "🗣️ Transcribe Recording",
                     use_container_width=True,
-                    disabled=cloud_audio is None,
+                    disabled=uploaded_cloud_rec is None,
+                    key="cloud_transcribe_btn",
                 ):
-                    with st.spinner("Transcribing recorded audio..."):
+                    with st.spinner("Transcribing class recording with Groq Whisper..."):
                         try:
-                            b_bytes = cloud_audio.getvalue()
+                            b_bytes = uploaded_cloud_rec.getvalue()
+                            fname = getattr(uploaded_cloud_rec, "name", "recording.webm")
+                            ext = os.path.splitext(fname)[1] or ".webm"
                             if engine_mode == "cloud" and groq_api_key.strip():
-                                t_out = transcribe_audio_groq(b_bytes, "recording.wav", groq_api_key)
+                                t_out = transcribe_audio_groq(b_bytes, fname, groq_api_key)
                             else:
                                 t_out = transcribe_audio_locally(
-                                    b_bytes, file_suffix=".wav", model_size=whisper_size
+                                    b_bytes, file_suffix=ext, model_size=whisper_size
                                 )
                             if t_out:
                                 st.session_state.live_transcript_draft = (
                                     f"{st.session_state.live_transcript_draft} {t_out}".strip()
                                 )
-                                st.success("Audio transcribed! Click 'Process Lecture' to generate notes.")
+                                st.success("Transcribed! Click '✨ Process Lecture' to generate study notes.")
                                 st.rerun()
                             else:
-                                st.warning("No speech detected in the recording.")
+                                st.warning("No speech detected in the audio.")
                         except Exception as err:
                             st.error(f"Transcription error: {err}")
             with cc2:
@@ -1277,20 +1470,22 @@ elif nav_choice.startswith("🏠"):
                     key="cloud_process_lecture_btn",
                     type="primary",
                     use_container_width=True,
-                    disabled=cloud_audio is None
+                    disabled=uploaded_cloud_rec is None
                     and not st.session_state.live_transcript_draft.strip(),
                 ):
                     prog_box = st.empty()
                     try:
                         draft_text = st.session_state.live_transcript_draft.strip()
-                        if cloud_audio is not None and not draft_text:
+                        if uploaded_cloud_rec is not None and not draft_text:
                             prog_box.info("⚡ Transcribing class recording...")
-                            b_bytes = cloud_audio.getvalue()
+                            b_bytes = uploaded_cloud_rec.getvalue()
+                            fname = getattr(uploaded_cloud_rec, "name", "recording.webm")
+                            ext = os.path.splitext(fname)[1] or ".webm"
                             if engine_mode == "cloud" and groq_api_key.strip():
-                                draft_text = transcribe_audio_groq(b_bytes, "recording.wav", groq_api_key)
+                                draft_text = transcribe_audio_groq(b_bytes, fname, groq_api_key)
                             else:
                                 draft_text = transcribe_audio_locally(
-                                    b_bytes, file_suffix=".wav", model_size=whisper_size
+                                    b_bytes, file_suffix=ext, model_size=whisper_size
                                 )
                         if not draft_text:
                             st.warning("No speech was captured yet to process.")
