@@ -322,7 +322,6 @@ def call_groq_chat(
     label: str = "",
 ) -> str:
     """Calls Groq Cloud Chat Completions API with JSON output mode."""
-    start_time = time.time()
     if progress_placeholder is not None:
         prefix = f"**{label}** — " if label else ""
         progress_placeholder.info(f"⚡ {prefix}Analyzing with Groq Cloud (`{model_name}`)...")
@@ -356,9 +355,6 @@ def call_groq_chat(
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if progress_placeholder is not None:
-                elapsed = time.time() - start_time
-                progress_placeholder.info(f"⚡ Completed in `{elapsed:.1f}s`")
             return data["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
@@ -419,7 +415,6 @@ def call_local_ollama(
     label: str = "",
 ) -> str:
     """Calls local Ollama API with think=False and keep_alive=15m for fast offline generation."""
-    start_time = time.time()
     if progress_placeholder is not None:
         prefix = f"**{label}** — " if label else ""
         progress_placeholder.info(
@@ -452,12 +447,6 @@ def call_local_ollama(
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if progress_placeholder is not None:
-                elapsed = time.time() - start_time
-                mins, secs = divmod(int(elapsed), 60)
-                progress_placeholder.info(
-                    f"⚡ Completed in **{mins:02d}:{secs:02d}** (`{elapsed:.1f}s`)"
-                )
             return data.get("response", "")
     except urllib.error.URLError as e:
         raise RuntimeError(
@@ -476,7 +465,7 @@ def process_lecture_ai(
     suggested_course: str = "",
     progress_placeholder=None,
 ) -> LectureAnalysisSchema:
-    """Processes short or 20–90+ minute lectures via Groq Cloud or Local Ollama with a visual progress bar."""
+    """Processes short or 20–90+ minute lectures with a smooth, live-updating progress bar."""
     if not transcript.strip():
         raise ValueError("Transcript is empty.")
 
@@ -485,29 +474,41 @@ def process_lecture_ai(
         raise ValueError("Please enter your Groq API key in the sidebar (or Streamlit Secrets).")
 
     progress_bar = None
-    status_box = None
     if progress_placeholder is not None:
-        with progress_placeholder.container():
-            progress_bar = st.progress(0, text="Initializing lecture analysis...")
-            status_box = st.empty()
+        progress_bar = progress_placeholder.progress(5, text="5% — Preparing lecture transcript...")
 
     def _set_progress(pct: int, text: str):
         if progress_bar is not None:
-            progress_bar.progress(max(0, min(100, int(pct))), text=text)
-        if status_box is not None:
-            status_box.info(text)
+            clamped = max(0, min(100, int(pct)))
+            progress_bar.progress(clamped, text=f"{clamped}% — {text}")
 
-    def _run_llm(prompt_text: str, lbl: str = "", show_prog: bool = True) -> str:
-        ph = status_box if show_prog else None
-        if use_cloud:
-            return call_groq_chat(groq_api_key, groq_model, prompt_text, ph, lbl)
-        return call_local_ollama(ollama_url, ollama_model, prompt_text, ph, lbl)
+    def _run_llm_live(
+        prompt_text: str, start_pct: int, end_pct: int, step_label: str
+    ) -> str:
+        """Runs the LLM call in a background worker while smoothly advancing the live progress bar."""
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(
+                call_groq_chat if use_cloud else call_local_ollama,
+                groq_api_key if use_cloud else ollama_url,
+                groq_model if use_cloud else ollama_model,
+                prompt_text,
+                None,
+                "",
+            )
+            current_pct = float(start_pct)
+            while not fut.done():
+                _set_progress(int(current_pct), step_label)
+                time.sleep(0.25)
+                # Smoothly ease toward end_pct without stalling at 0%
+                remaining = end_pct - current_pct
+                if remaining > 0.5:
+                    current_pct += max(0.6, remaining * 0.08)
+            return fut.result()
 
-    overall_start = time.time()
     chunks = split_transcript_chunks(transcript, max_chars=24000 if use_cloud else 14000)
 
     if len(chunks) == 1:
-        _set_progress(25, f"⚡ Extracting summary, study notes & assignments ({len(transcript.split()):,} words)...")
+        _set_progress(15, f"Analyzing lecture ({len(transcript.split()):,} words)...")
         prompt = (
             "Summarize this lecture into compact valid JSON.\n"
             f"Title hint: '{suggested_title}'. Course hint: '{suggested_course}'.\n"
@@ -520,12 +521,17 @@ def process_lecture_ai(
             "Rules: Provide 4-6 key takeaways. Never invent assignments or deadlines not stated in the transcript.\n\n"
             f"Transcript:\n{chunks[0]}"
         )
-        raw_text = _run_llm(prompt)
-        _set_progress(85, "🧩 Structuring notes, key takeaways & assignments...")
+        raw_text = _run_llm_live(
+            prompt,
+            start_pct=18,
+            end_pct=86,
+            step_label="Generating executive summary, study notes & assignments...",
+        )
+        _set_progress(92, "Validating structured study notes...")
     else:
         _set_progress(
             10,
-            f"⚡ Splitting lecture into {len(chunks)} parts ({len(transcript.split()):,} words total)...",
+            f"Splitting lecture into {len(chunks)} parts ({len(transcript.split()):,} words)...",
         )
 
         def _process_part(idx_and_chunk: tuple) -> tuple:
@@ -538,7 +544,10 @@ def process_lecture_ai(
                 "Rules: Never invent assignments not explicitly mentioned.\n\n"
                 f"Transcript Part {idx}:\n{chunk}"
             )
-            part_raw = _run_llm(map_prompt, show_prog=False)
+            if use_cloud:
+                part_raw = call_groq_chat(groq_api_key, groq_model, map_prompt, None, "")
+            else:
+                part_raw = call_local_ollama(ollama_url, ollama_model, map_prompt, None, "")
             try:
                 part_json = extract_json_object(part_raw)
                 sec_sum = part_json.get("section_summary", "")
@@ -559,21 +568,24 @@ def process_lecture_ai(
                 for idx, chunk in enumerate(chunks, start=1)
             }
             done_count = 0
-            for future in concurrent.futures.as_completed(futures):
-                done_count += 1
-                section_results.append(future.result())
-                elapsed = time.time() - overall_start
-                pct = 10 + int((done_count / len(chunks)) * 65)
+            while done_count < len(chunks):
+                newly_done = [f for f in list(futures.keys()) if f.done()]
+                for f in newly_done:
+                    futures.pop(f)
+                    done_count += 1
+                    section_results.append(f.result())
+                pct = 12 + int((done_count / len(chunks)) * 62)
                 _set_progress(
                     pct,
-                    f"⚡ Processed {done_count} of {len(chunks)} parts ({elapsed:.1f}s elapsed)...",
+                    f"Extracting notes from part {min(done_count + 1, len(chunks))} of {len(chunks)}...",
                 )
+                if done_count < len(chunks):
+                    time.sleep(0.25)
 
         section_results.sort(key=lambda x: x[0])
         section_digests = [r[1] for r in section_results]
         extracted_assignments = [a for r in section_results for a in r[2]]
 
-        _set_progress(80, "🔗 Merging all lecture sections into unified study notes...")
         combined_digest = "\n\n".join(section_digests)
         reduce_prompt = (
             "Combine these sequential lecture section notes into one unified, well-structured JSON lecture record.\n"
@@ -588,7 +600,12 @@ def process_lecture_ai(
             "Rules: Deduplicate assignments. Never invent deadlines.\n\n"
             f"Section Notes:\n{combined_digest[:24000]}"
         )
-        raw_text = _run_llm(reduce_prompt, lbl="Final Merge", show_prog=False)
+        raw_text = _run_llm_live(
+            reduce_prompt,
+            start_pct=76,
+            end_pct=94,
+            step_label="Merging all lecture sections into unified study notes...",
+        )
 
     if not raw_text:
         raise RuntimeError("AI model returned an empty response.")
@@ -600,10 +617,28 @@ def process_lecture_ai(
         parsed_dict["course"] = suggested_course.strip()
 
     result = LectureAnalysisSchema.model_validate(parsed_dict)
-    total_elapsed = time.time() - overall_start
-    _set_progress(100, f"✅ Lecture processed in {total_elapsed:.1f}s! Opening notes...")
-    time.sleep(0.35)
+    _set_progress(100, "Lecture processing complete! Opening study notes...")
+    time.sleep(0.3)
     return result
+
+
+def list_audio_devices(include_loopback: bool = True) -> List[str]:
+    """Lists Windows WASAPI loopback or microphone devices if PyAudioWPatch is installed."""
+    devices: List[str] = []
+    if os.name != "nt":
+        return devices
+    try:
+        import pyaudiowpatch as pyaudio
+
+        p = pyaudio.PyAudio()
+        try:
+            wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+            if include_loopback:
+                default_speakers = p.get_device_info_by_index(
+                    wasapi_info["defaultOutputDevice"]
+                )
+                devices.append(f"⭐ Default Output ({default_speakers['name']})")
+            for idx in range(p.get_device_count()):
                 dev = p.get_device_info_by_index(idx)
                 if dev.get("hostApi") != wasapi_info["index"]:
                     continue
@@ -1363,8 +1398,12 @@ elif nav_choice.startswith("🏠"):
                     Press <strong>🔴 Record</strong> to capture voice and write the live transcript automatically every 5 seconds.
                   </div>
                   <div id="recProgWrap" style="display:none; margin-top:10px;">
-                    <div style="width:100%; height:7px; border-radius:999px; background:rgba(128,128,128,0.2); overflow:hidden;">
-                      <div id="recProgFill" style="width:15%; height:100%; background:#15803d; transition:width 0.35s ease;"></div>
+                    <div style="display:flex; justify-content:space-between; font-size:11.5px; font-weight:600; margin-bottom:4px; color:#15803d;">
+                      <span id="recProgLabel">Processing lecture...</span>
+                      <span id="recProgPct">10%</span>
+                    </div>
+                    <div style="width:100%; height:8px; border-radius:999px; background:rgba(128,128,128,0.2); overflow:hidden;">
+                      <div id="recProgFill" style="width:10%; height:100%; background:#15803d; transition:width 0.3s ease;"></div>
                     </div>
                   </div>
                 </div>
@@ -1549,12 +1588,23 @@ elif nav_choice.startswith("🏠"):
                     const helpEl = document.getElementById('recHelp');
                     const progWrap = document.getElementById('recProgWrap');
                     const progFill = document.getElementById('recProgFill');
+                    const progPct = document.getElementById('recProgPct');
+                    const progLabel = document.getElementById('recProgLabel');
                     if (statusEl) statusEl.textContent = 'Processing Lecture...';
-                    if (helpEl) helpEl.innerHTML = '<span style="color:#15803d;font-weight:600;">⚡ Generating summary, study notes & assignments...</span>';
+                    if (helpEl) helpEl.innerHTML = '<span style="color:#15803d;font-weight:600;">⚡ Extracting summary, study notes & assignments...</span>';
                     if (progWrap && progFill) {{
                       progWrap.style.display = 'block';
-                      progFill.style.width = '45%';
-                      setTimeout(() => {{ progFill.style.width = '80%'; }}, 700);
+                      let pct = 12;
+                      const liveTicker = setInterval(() => {{
+                        pct = Math.min(94, pct + Math.max(1, Math.round((95 - pct) * 0.14)));
+                        progFill.style.width = pct + '%';
+                        if (progPct) progPct.textContent = pct + '%';
+                        if (progLabel) {{
+                          progLabel.textContent = pct < 50
+                            ? 'Analyzing lecture transcript...'
+                            : (pct < 80 ? 'Generating study notes & key takeaways...' : 'Finalizing assignments...');
+                        }}
+                      }}, 300);
                     }}
                     setTimeout(() => {{
                       try {{
