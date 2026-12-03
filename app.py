@@ -732,8 +732,10 @@ def transcribe_audio_groq(api_key: str, wav_bytes: bytes, filename: str = "audio
 
     parts.append(f"--{boundary}\r\n".encode("utf-8"))
     parts.append(
-        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-        b"Content-Type: audio/wav\r\n\r\n".encode("utf-8")
+        (
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode("utf-8")
     )
     parts.append(wav_bytes)
     parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
