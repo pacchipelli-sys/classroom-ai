@@ -15,6 +15,7 @@ from typing import List, Optional
 
 import numpy as np
 import streamlit as st
+import streamlit.components.v1 as components
 from pydantic import BaseModel, Field
 
 # ==============================================================================
@@ -212,6 +213,55 @@ def resample_to_16k_mono(audio_data: np.ndarray, src_rate: int) -> np.ndarray:
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_AUDIO_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+
+
+def get_available_groq_models(api_key: str) -> List[str]:
+    """Fetches active chat models available on the user's Groq API key."""
+    fallback = [
+        "llama-3.1-8b-instant",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3-32b",
+    ]
+    if not api_key.strip():
+        return fallback
+    try:
+        req = urllib.request.Request(
+            GROQ_MODELS_URL,
+            headers={
+                "Authorization": f"Bearer {api_key.strip()}",
+                "User-Agent": "ClassroomAI/1.0",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [
+                m["id"]
+                for m in data.get("data", [])
+                if "id" in m
+                and not any(
+                    skip in m["id"].lower()
+                    for skip in ("whisper", "guard", "tts", "playai", "embed")
+                )
+            ]
+            if models:
+                # Prioritize fast, reliable general-purpose models at top
+                preferred = [
+                    "openai/gpt-oss-120b",
+                    "llama-3.1-8b-instant",
+                    "qwen/qwen3-32b",
+                    "openai/gpt-oss-20b",
+                    "llama-3.3-70b-versatile",
+                ]
+                ordered = [m for m in preferred if m in models] + [
+                    m for m in sorted(models) if m not in preferred
+                ]
+                return ordered
+    except Exception:
+        pass
+    return fallback
 
 
 def get_default_groq_key() -> str:
@@ -272,7 +322,6 @@ def call_groq_chat(
     label: str = "",
 ) -> str:
     """Calls Groq Cloud Chat Completions API with JSON output mode."""
-    start_time = time.time()
     if progress_placeholder is not None:
         prefix = f"**{label}** — " if label else ""
         progress_placeholder.info(f"⚡ {prefix}Analyzing with Groq Cloud (`{model_name}`)...")
@@ -306,9 +355,6 @@ def call_groq_chat(
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if progress_placeholder is not None:
-                elapsed = time.time() - start_time
-                progress_placeholder.info(f"⚡ Completed in `{elapsed:.1f}s`")
             return data["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
@@ -369,7 +415,6 @@ def call_local_ollama(
     label: str = "",
 ) -> str:
     """Calls local Ollama API with think=False and keep_alive=15m for fast offline generation."""
-    start_time = time.time()
     if progress_placeholder is not None:
         prefix = f"**{label}** — " if label else ""
         progress_placeholder.info(
@@ -402,12 +447,6 @@ def call_local_ollama(
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            if progress_placeholder is not None:
-                elapsed = time.time() - start_time
-                mins, secs = divmod(int(elapsed), 60)
-                progress_placeholder.info(
-                    f"⚡ Completed in **{mins:02d}:{secs:02d}** (`{elapsed:.1f}s`)"
-                )
             return data.get("response", "")
     except urllib.error.URLError as e:
         raise RuntimeError(
@@ -426,7 +465,7 @@ def process_lecture_ai(
     suggested_course: str = "",
     progress_placeholder=None,
 ) -> LectureAnalysisSchema:
-    """Processes short or 20–90+ minute lectures via Groq Cloud or Local Ollama."""
+    """Processes short or 20–90+ minute lectures with a smooth, live-updating progress bar."""
     if not transcript.strip():
         raise ValueError("Transcript is empty.")
 
@@ -434,16 +473,42 @@ def process_lecture_ai(
     if use_cloud and not groq_api_key.strip():
         raise ValueError("Please enter your Groq API key in the sidebar (or Streamlit Secrets).")
 
-    def _run_llm(prompt_text: str, lbl: str = "", show_prog: bool = True) -> str:
-        ph = progress_placeholder if show_prog else None
-        if use_cloud:
-            return call_groq_chat(groq_api_key, groq_model, prompt_text, ph, lbl)
-        return call_local_ollama(ollama_url, ollama_model, prompt_text, ph, lbl)
+    progress_bar = None
+    if progress_placeholder is not None:
+        progress_bar = progress_placeholder.progress(5, text="5% — Preparing lecture transcript...")
 
-    overall_start = time.time()
+    def _set_progress(pct: int, text: str):
+        if progress_bar is not None:
+            clamped = max(0, min(100, int(pct)))
+            progress_bar.progress(clamped, text=f"{clamped}% — {text}")
+
+    def _run_llm_live(
+        prompt_text: str, start_pct: int, end_pct: int, step_label: str
+    ) -> str:
+        """Runs the LLM call in a background worker while smoothly advancing the live progress bar."""
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(
+                call_groq_chat if use_cloud else call_local_ollama,
+                groq_api_key if use_cloud else ollama_url,
+                groq_model if use_cloud else ollama_model,
+                prompt_text,
+                None,
+                "",
+            )
+            current_pct = float(start_pct)
+            while not fut.done():
+                _set_progress(int(current_pct), step_label)
+                time.sleep(0.25)
+                # Smoothly ease toward end_pct without stalling at 0%
+                remaining = end_pct - current_pct
+                if remaining > 0.5:
+                    current_pct += max(0.6, remaining * 0.08)
+            return fut.result()
+
     chunks = split_transcript_chunks(transcript, max_chars=24000 if use_cloud else 14000)
 
     if len(chunks) == 1:
+        _set_progress(15, f"Analyzing lecture ({len(transcript.split()):,} words)...")
         prompt = (
             "Summarize this lecture into compact valid JSON.\n"
             f"Title hint: '{suggested_title}'. Course hint: '{suggested_course}'.\n"
@@ -456,12 +521,18 @@ def process_lecture_ai(
             "Rules: Provide 4-6 key takeaways. Never invent assignments or deadlines not stated in the transcript.\n\n"
             f"Transcript:\n{chunks[0]}"
         )
-        raw_text = _run_llm(prompt)
+        raw_text = _run_llm_live(
+            prompt,
+            start_pct=18,
+            end_pct=86,
+            step_label="Generating executive summary, study notes & assignments...",
+        )
+        _set_progress(92, "Validating structured study notes...")
     else:
-        if progress_placeholder is not None:
-            progress_placeholder.info(
-                f"⚡ **Processing {len(chunks)} lecture parts** ({len(transcript.split()):,} words total)..."
-            )
+        _set_progress(
+            10,
+            f"Splitting lecture into {len(chunks)} parts ({len(transcript.split()):,} words)...",
+        )
 
         def _process_part(idx_and_chunk: tuple) -> tuple:
             idx, chunk = idx_and_chunk
@@ -473,7 +544,10 @@ def process_lecture_ai(
                 "Rules: Never invent assignments not explicitly mentioned.\n\n"
                 f"Transcript Part {idx}:\n{chunk}"
             )
-            part_raw = _run_llm(map_prompt, show_prog=False)
+            if use_cloud:
+                part_raw = call_groq_chat(groq_api_key, groq_model, map_prompt, None, "")
+            else:
+                part_raw = call_local_ollama(ollama_url, ollama_model, map_prompt, None, "")
             try:
                 part_json = extract_json_object(part_raw)
                 sec_sum = part_json.get("section_summary", "")
@@ -494,14 +568,19 @@ def process_lecture_ai(
                 for idx, chunk in enumerate(chunks, start=1)
             }
             done_count = 0
-            for future in concurrent.futures.as_completed(futures):
-                done_count += 1
-                section_results.append(future.result())
-                if progress_placeholder is not None:
-                    elapsed = time.time() - overall_start
-                    progress_placeholder.info(
-                        f"⚡ **Processed {done_count} of {len(chunks)} parts** ({elapsed:.1f}s elapsed)..."
-                    )
+            while done_count < len(chunks):
+                newly_done = [f for f in list(futures.keys()) if f.done()]
+                for f in newly_done:
+                    futures.pop(f)
+                    done_count += 1
+                    section_results.append(f.result())
+                pct = 12 + int((done_count / len(chunks)) * 62)
+                _set_progress(
+                    pct,
+                    f"Extracting notes from part {min(done_count + 1, len(chunks))} of {len(chunks)}...",
+                )
+                if done_count < len(chunks):
+                    time.sleep(0.25)
 
         section_results.sort(key=lambda x: x[0])
         section_digests = [r[1] for r in section_results]
@@ -521,7 +600,12 @@ def process_lecture_ai(
             "Rules: Deduplicate assignments. Never invent deadlines.\n\n"
             f"Section Notes:\n{combined_digest[:24000]}"
         )
-        raw_text = _run_llm(reduce_prompt, lbl="Final Merge")
+        raw_text = _run_llm_live(
+            reduce_prompt,
+            start_pct=76,
+            end_pct=94,
+            step_label="Merging all lecture sections into unified study notes...",
+        )
 
     if not raw_text:
         raise RuntimeError("AI model returned an empty response.")
@@ -532,27 +616,28 @@ def process_lecture_ai(
     if suggested_course.strip() and not parsed_dict.get("course"):
         parsed_dict["course"] = suggested_course.strip()
 
-    return LectureAnalysisSchema.model_validate(parsed_dict)
-
-
-# ==============================================================================
-# WINDOWS AUDIO DEVICE LISTING & LIVE LOOPBACK CAPTURE MANAGER
-# ==============================================================================
+    result = LectureAnalysisSchema.model_validate(parsed_dict)
+    _set_progress(100, "Lecture processing complete! Opening study notes...")
+    time.sleep(0.3)
+    return result
 
 
 def list_audio_devices(include_loopback: bool = True) -> List[str]:
-    """Lists Windows audio output (loopback) or microphone devices safely."""
-    if os.name != "nt":
-        return []
+    """Lists Windows WASAPI loopback or microphone devices if PyAudioWPatch is installed."""
     devices: List[str] = []
-    if include_loopback:
-        devices.append("⭐ Active Windows Output (Speakers / Wired / Bluetooth Auto)")
+    if os.name != "nt":
+        return devices
     try:
         import pyaudiowpatch as pyaudio
 
         p = pyaudio.PyAudio()
         try:
             wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+            if include_loopback:
+                default_speakers = p.get_device_info_by_index(
+                    wasapi_info["defaultOutputDevice"]
+                )
+                devices.append(f"⭐ Default Output ({default_speakers['name']})")
             for idx in range(p.get_device_count()):
                 dev = p.get_device_info_by_index(idx)
                 if dev.get("hostApi") != wasapi_info["index"]:
@@ -790,6 +875,15 @@ if "initialized" not in st.session_state:
     st.session_state.live_recorder = LiveAudioCaptureManager()
     st.session_state.initialized = True
 
+# Pick up transcript synced from browser recorder query param if present
+if "captured_txt" in st.query_params:
+    incoming_txt = str(st.query_params["captured_txt"]).strip()
+    if incoming_txt:
+        st.session_state.live_transcript_draft = incoming_txt
+    try:
+        del st.query_params["captured_txt"]
+    except Exception:
+        pass
 
 def add_lecture_record(
     title: str,
@@ -896,13 +990,14 @@ with st.sidebar:
             placeholder="gsk_...",
             help="Loaded automatically from Streamlit Secrets if configured.",
         )
+        available_groq_models = get_available_groq_models(groq_api_key)
         groq_model = st.selectbox(
             "Groq Cloud Model",
-            options=["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+            options=available_groq_models,
             index=0,
         )
         if groq_api_key.strip():
-            st.success("🟢 Groq Cloud Ready (Works 24/7 anywhere)")
+            st.success(f"🟢 Groq Cloud Ready ({len(available_groq_models)} models active)")
         else:
             st.warning("🟡 Paste your `gsk_...` key above")
     else:
@@ -1072,7 +1167,7 @@ if selected_lecture is not None:
         st.text_area(
             "Saved Transcript",
             value=selected_lecture["transcript"],
-            height=420,
+            height=340,
             disabled=True,
         )
 
@@ -1083,24 +1178,28 @@ if selected_lecture is not None:
             if a.get("lecture_id") == selected_lecture["id"]
         ]
         if not lec_tasks:
-            st.info("No assignments extracted from this lecture.")
+            st.info("No assignments extracted for this lecture.")
         else:
-            for task in lec_tasks:
+            for t in lec_tasks:
                 checked = st.checkbox(
-                    f"**{task['title']}** ({task['priority']} priority)"
-                    + (f" — Due: {task['due_date']}" if task.get("due_date") else ""),
-                    value=task.get("done", False),
-                    key=f"detail_task_{task['id']}",
+                    f"**{t['title']}** ({t['priority'].upper()})",
+                    value=t.get("done", False),
+                    key=f"lec_task_{t['id']}",
                 )
-                if checked != task.get("done", False):
-                    task["done"] = checked
+                if checked != t.get("done", False):
+                    t["done"] = checked
                     save_workspace_data(
                         st.session_state.lectures, st.session_state.assignments
                     )
+                    st.rerun()
+                st.caption(
+                    f"{t.get('details', '')}"
+                    + (f" — Due: **{t['due_date']}**" if t.get("due_date") else "")
+                )
 
 
 # ==============================================================================
-# VIEW 2: HOME (CAPTURE & UPLOAD)
+# VIEW 2: HOME — CAPTURE & UPLOAD
 # ==============================================================================
 
 elif nav_choice.startswith("🏠"):
@@ -1114,21 +1213,23 @@ elif nav_choice.startswith("🏠"):
     )
 
     with mode_tab1:
-        col_t, col_c = st.columns(2)
-        with col_t:
+        col1, col2 = st.columns(2)
+        with col1:
             rec_title = st.text_input(
                 "Lecture Title (Optional)",
                 placeholder="e.g., Operating Systems — Deadlocks",
             )
-        with col_c:
+        with col2:
             rec_course = st.text_input(
                 "Course Name (Optional)",
                 placeholder="e.g., CS-301 Operating Systems",
             )
 
-        # Windows Laptop System Audio Loopback (Top-level main controls)
+        # Audio Capture & Main Record / Stop / Process Lecture Controls (Always visible on Cloud & Laptop)
         recorder: LiveAudioCaptureManager = st.session_state.live_recorder
-        if os.name == "nt":
+        is_windows = os.name == "nt"
+
+        if is_windows:
             listen_source = st.radio(
                 "Audio Capture Mode",
                 options=[
@@ -1159,7 +1260,7 @@ elif nav_choice.startswith("🏠"):
             c1, c2, c3, c4 = st.columns(4)
             with c1:
                 if st.button(
-                    "🔴 Start Recording",
+                    "🔴 Record",
                     type="primary" if not recorder.is_recording else "secondary",
                     use_container_width=True,
                     disabled=recorder.is_recording,
@@ -1182,7 +1283,7 @@ elif nav_choice.startswith("🏠"):
                     st.rerun()
             with c3:
                 if st.button(
-                    "⏹️ Stop Recording",
+                    "⏹️ Stop",
                     use_container_width=True,
                     disabled=not recorder.is_recording,
                 ):
@@ -1193,7 +1294,8 @@ elif nav_choice.startswith("🏠"):
                     st.rerun()
             with c4:
                 if st.button(
-                    "✨ Stop & Process Lecture",
+                    "✨ Process Lecture",
+                    key="win_process_lecture_btn",
                     type="primary",
                     use_container_width=True,
                     disabled=not recorder.is_recording
@@ -1234,6 +1336,335 @@ elif nav_choice.startswith("🏠"):
 
             if recorder.error_msg:
                 st.error(recorder.error_msg)
+        else:
+            # Cloud / Browser Mode: Native Streamlit Buttons (never disappear!) + Silent Web Audio Capture
+            if "cloud_rec_state" not in st.session_state:
+                st.session_state.cloud_rec_state = "ready"  # ready | recording | paused | stopped
+            if "cloud_rec_started_at" not in st.session_state:
+                st.session_state.cloud_rec_started_at = None
+            if "cloud_rec_paused_acc" not in st.session_state:
+                st.session_state.cloud_rec_paused_acc = 0.0
+            if "cloud_rec_pause_ts" not in st.session_state:
+                st.session_state.cloud_rec_pause_ts = None
+
+            c_state = st.session_state.cloud_rec_state
+            is_c_active = c_state in ("recording", "paused")
+
+            listen_source_cloud = st.radio(
+                "Audio Capture Mode",
+                options=[
+                    "🖥️ Online Class Tab Audio (Zoom / Meet / Teams — Works with Bluetooth & Headphones)",
+                    "🎤 Microphone (In-Person Class / Phone / Tablet)",
+                ],
+                horizontal=True,
+                key="cloud_listen_source",
+                disabled=is_c_active,
+            )
+            cloud_capture_kind = "tab" if listen_source_cloud.startswith("🖥️") else "mic"
+
+            if cloud_capture_kind == "tab":
+                st.caption(
+                    "💡 Click **🔴 Record**, select your **Zoom / Google Meet / Teams** browser tab (or screen), and tick **'Share tab audio'**."
+                )
+
+            # Calculate live timer
+            c_elapsed = 0
+            if st.session_state.cloud_rec_started_at:
+                ref_now = (
+                    st.session_state.cloud_rec_pause_ts
+                    if (c_state == "paused" and st.session_state.cloud_rec_pause_ts)
+                    else time.time()
+                )
+                c_elapsed = max(
+                    0,
+                    int(
+                        ref_now
+                        - st.session_state.cloud_rec_started_at
+                        - st.session_state.cloud_rec_paused_acc
+                    ),
+                )
+            cm, cs = divmod(c_elapsed, 60)
+            status_label_map = {
+                "ready": "Ready",
+                "recording": "Recording (Live)",
+                "paused": "Paused",
+                "stopped": "Completed",
+            }
+            st.markdown(
+                f"**Status:** `{status_label_map.get(c_state, 'Ready')}`  |  **Timer:** `{cm:02d}:{cs:02d}`  |  **Mode:** `{'Tab / System Audio' if cloud_capture_kind == 'tab' else 'Microphone'}`"
+            )
+
+            # Always-visible native Streamlit buttons (never disappear on rerun!)
+            b1, b2, b3, b4 = st.columns(4)
+            with b1:
+                if st.button(
+                    "🔴 Record",
+                    key="cloud_btn_record",
+                    type="primary" if not is_c_active else "secondary",
+                    use_container_width=True,
+                    disabled=is_c_active,
+                ):
+                    st.session_state.cloud_rec_state = "recording"
+                    st.session_state.cloud_rec_started_at = time.time()
+                    st.session_state.cloud_rec_paused_acc = 0.0
+                    st.session_state.cloud_rec_pause_ts = None
+                    st.session_state.live_transcript_draft = ""
+                    st.rerun()
+
+            with b2:
+                if st.button(
+                    "▶️ Resume" if c_state == "paused" else "⏸️ Pause",
+                    key="cloud_btn_pause",
+                    use_container_width=True,
+                    disabled=not is_c_active,
+                ):
+                    if c_state == "recording":
+                        st.session_state.cloud_rec_state = "paused"
+                        st.session_state.cloud_rec_pause_ts = time.time()
+                    elif c_state == "paused":
+                        if st.session_state.cloud_rec_pause_ts:
+                            st.session_state.cloud_rec_paused_acc += (
+                                time.time() - st.session_state.cloud_rec_pause_ts
+                            )
+                        st.session_state.cloud_rec_pause_ts = None
+                        st.session_state.cloud_rec_state = "recording"
+                    st.rerun()
+
+            with b3:
+                if st.button(
+                    "⏹️ Stop",
+                    key="cloud_btn_stop",
+                    use_container_width=True,
+                    disabled=not is_c_active,
+                ):
+                    st.session_state.cloud_rec_state = "stopped"
+                    st.rerun()
+
+            with b4:
+                process_clicked_top = st.button(
+                    "✨ Process Lecture",
+                    key="cloud_btn_process_top",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            # Dedicated persistent progress bar container right below the 4 buttons
+            top_progress_slot = st.empty()
+
+            # Headless Web Audio capture worker (height=0 so UI buttons never vanish!)
+            safe_groq_key = json.dumps(groq_api_key.strip())
+            components.html(
+                f"""
+                <script>
+                  (function() {{
+                    const desiredState = "{c_state}";
+                    const captureKind = "{cloud_capture_kind}";
+                    const groqKey = {safe_groq_key};
+                    const pWin = window.parent;
+
+                    if (!pWin.__classroomAudio) {{
+                      pWin.__classroomAudio = {{
+                        stream: null,
+                        ctx: null,
+                        proc: null,
+                        pcm: [],
+                        rate: 48000,
+                        timer: null,
+                        state: "ready",
+                        inFlight: false
+                      }};
+                    }}
+                    const mgr = pWin.__classroomAudio;
+
+                    function pushTextToStreamlit(txt) {{
+                      if (!txt) return;
+                      try {{
+                        const areas = pWin.document.querySelectorAll('textarea');
+                        for (const ta of areas) {{
+                          const aria = (ta.getAttribute('aria-label') || '').toLowerCase();
+                          if (aria.includes('live class transcript')) {{
+                            if (ta.value === txt) return;
+                            const prev = ta.value;
+                            const setter = Object.getOwnPropertyDescriptor(pWin.HTMLTextAreaElement.prototype, 'value').set;
+                            setter.call(ta, txt);
+                            if (ta._valueTracker) ta._valueTracker.setValue(prev);
+                            ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                            ta.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                            ta.scrollTop = ta.scrollHeight;
+                            break;
+                          }}
+                        }}
+                      }} catch (e) {{}}
+                    }}
+
+                    function encodeWav(chunks, srcRate) {{
+                      let total = 0;
+                      for (const c of chunks) total += c.length;
+                      if (!total) return null;
+                      const merged = new Float32Array(total);
+                      let off = 0;
+                      for (const c of chunks) {{ merged.set(c, off); off += c.length; }}
+
+                      let peak = 0;
+                      for (let i = 0; i < merged.length; i++) {{
+                        const a = Math.abs(merged[i]);
+                        if (a > peak) peak = a;
+                      }}
+                      if (peak < 0.004) return null;
+
+                      const targetRate = 16000;
+                      const ratio = srcRate / targetRate;
+                      const outLen = Math.floor(merged.length / ratio);
+                      if (outLen < 8000) return null;
+
+                      const pcm16 = new Int16Array(outLen);
+                      for (let i = 0; i < outLen; i++) {{
+                        const s = Math.max(-1, Math.min(1, merged[Math.floor(i * ratio)]));
+                        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                      }}
+
+                      const buf = new ArrayBuffer(44 + pcm16.length * 2);
+                      const v = new DataView(buf);
+                      const ws = (o, s) => {{ for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); }};
+                      ws(0, 'RIFF'); v.setUint32(4, 36 + pcm16.length * 2, true);
+                      ws(8, 'WAVE'); ws(12, 'fmt '); v.setUint32(16, 16, true);
+                      v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+                      v.setUint32(24, targetRate, true); v.setUint32(28, targetRate * 2, true);
+                      v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+                      ws(36, 'data'); v.setUint32(40, pcm16.length * 2, true);
+                      for (let i = 0; i < pcm16.length; i++) v.setInt16(44 + i * 2, pcm16[i], true);
+                      return new Blob([buf], {{ type: 'audio/wav' }});
+                    }}
+
+                    async function flushChunk() {{
+                      if (!mgr.pcm.length || !groqKey || mgr.inFlight) return;
+                      const copy = mgr.pcm.slice();
+                      mgr.pcm = [];
+                      const wav = encodeWav(copy, mgr.rate);
+                      if (!wav) return;
+
+                      mgr.inFlight = true;
+                      try {{
+                        const fd = new FormData();
+                        fd.append('file', wav, 'chunk.wav');
+                        fd.append('model', 'whisper-large-v3-turbo');
+                        fd.append('response_format', 'json');
+                        const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {{
+                          method: 'POST',
+                          headers: {{ 'Authorization': 'Bearer ' + groqKey }},
+                          body: fd
+                        }});
+                        if (res.ok) {{
+                          const data = await res.json();
+                          const piece = (data.text || '').trim();
+                          if (piece) {{
+                            const cur = (pWin.sessionStorage.getItem('classroom_live_txt') || '').trim();
+                            const next = (cur + ' ' + piece).trim();
+                            pWin.sessionStorage.setItem('classroom_live_txt', next);
+                            pushTextToStreamlit(next);
+                          }}
+                        }}
+                      }} catch (e) {{}} finally {{
+                        mgr.inFlight = false;
+                      }}
+                    }}
+
+                    async function startEngine() {{
+                      if (mgr.stream) return;
+                      try {{
+                        pWin.sessionStorage.setItem('classroom_live_txt', '');
+                        mgr.stream = captureKind === 'tab'
+                          ? await pWin.navigator.mediaDevices.getDisplayMedia({{ video: true, audio: true }})
+                          : await pWin.navigator.mediaDevices.getUserMedia({{ audio: true }});
+
+                        if (!mgr.stream.getAudioTracks().length) {{
+                          mgr.stream.getTracks().forEach(t => t.stop());
+                          mgr.stream = null;
+                          return;
+                        }}
+
+                        const AudioCtx = pWin.AudioContext || pWin.webkitAudioContext;
+                        mgr.ctx = new AudioCtx();
+                        mgr.rate = mgr.ctx.sampleRate;
+                        const src = mgr.ctx.createMediaStreamSource(mgr.stream);
+                        mgr.proc = mgr.ctx.createScriptProcessor(4096, 1, 1);
+                        mgr.pcm = [];
+
+                        mgr.proc.onaudioprocess = (e) => {{
+                          if (mgr.state !== 'recording') return;
+                          mgr.pcm.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+                        }};
+
+                        const silent = mgr.ctx.createGain();
+                        silent.gain.value = 0;
+                        src.connect(mgr.proc);
+                        mgr.proc.connect(silent);
+                        silent.connect(mgr.ctx.destination);
+
+                        mgr.timer = setInterval(() => {{
+                          if (mgr.state === 'recording') flushChunk();
+                        }}, 5000);
+                      }} catch (err) {{
+                        console.error('Capture permission error:', err);
+                      }}
+                    }}
+
+                    async function stopEngine() {{
+                      if (mgr.timer) {{ clearInterval(mgr.timer); mgr.timer = null; }}
+                      await flushChunk();
+                      if (mgr.proc) {{ try {{ mgr.proc.disconnect(); }} catch(e) {{}} mgr.proc = null; }}
+                      if (mgr.ctx) {{ try {{ mgr.ctx.close(); }} catch(e) {{}} mgr.ctx = null; }}
+                      if (mgr.stream) {{ mgr.stream.getTracks().forEach(t => t.stop()); mgr.stream = null; }}
+                    }}
+
+                    // Re-sync any stored live text on every Streamlit rerun
+                    const existingSaved = pWin.sessionStorage.getItem('classroom_live_txt') || '';
+                    if (existingSaved) pushTextToStreamlit(existingSaved);
+
+                    mgr.state = desiredState;
+                    if (desiredState === 'recording') {{
+                      startEngine();
+                    }} else if (desiredState === 'stopped' || desiredState === 'ready') {{
+                      stopEngine();
+                    }}
+                  }})();
+                </script>
+                """,
+                height=0,
+            )
+
+            if process_clicked_top:
+                if is_c_active:
+                    st.session_state.cloud_rec_state = "stopped"
+                draft_text = st.session_state.live_transcript_draft.strip()
+                if not draft_text:
+                    st.warning("No speech captured yet. Record or paste a transcript first.")
+                else:
+                    try:
+                        analysis = process_lecture_ai(
+                            engine_mode=engine_mode,
+                            groq_api_key=groq_api_key,
+                            groq_model=groq_model,
+                            ollama_url=ollama_url,
+                            ollama_model=local_model,
+                            transcript=draft_text,
+                            suggested_title=rec_title,
+                            suggested_course=rec_course,
+                            progress_placeholder=top_progress_slot,
+                        )
+                        rec = add_lecture_record(
+                            title=rec_title,
+                            course=rec_course,
+                            source="recording",
+                            transcript=draft_text,
+                            analysis=analysis,
+                        )
+                        st.session_state.cloud_rec_state = "ready"
+                        st.session_state.live_transcript_draft = ""
+                        st.session_state.selected_lecture_id = rec["id"]
+                        st.rerun()
+                    except Exception as err:
+                        st.error(f"Processing failed: {err}")
 
         if recorder.is_recording:
             live_now = recorder.get_transcript()
@@ -1241,36 +1672,14 @@ elif nav_choice.startswith("🏠"):
                 st.session_state.live_transcript_draft = live_now
 
         st.session_state.live_transcript_draft = st.text_area(
-            "Live Class Transcript (Updates automatically every few seconds while listening)",
+            "Live Class Transcript (Updates automatically while listening)",
             value=st.session_state.live_transcript_draft,
             height=220,
-            placeholder="Click 'Start Recording' to listen to your Zoom/Meet/Teams class audio or microphone...",
+            placeholder="Click 'Record' to capture class audio, then 'Stop' and 'Process Lecture'...",
         )
 
-        # Phone / Tablet / Browser Microphone Recorder & File Upload (Collapsed neatly below)
-        with st.expander("📱 Phone / Tablet Mic Recording & Audio File Upload (.wav, .mp3, .m4a, .ogg)"):
-            browser_audio = st.audio_input("Tap the microphone to record class audio on phone/tablet")
-            if browser_audio is not None and st.button("🗣️ Transcribe Browser Recording"):
-                with st.spinner("Transcribing recording..."):
-                    try:
-                        b_bytes = browser_audio.getvalue()
-                        if engine_mode == "cloud" and groq_api_key.strip():
-                            t_out = transcribe_audio_groq(b_bytes, "recording.wav", groq_api_key)
-                        else:
-                            t_out = transcribe_audio_locally(
-                                b_bytes, file_suffix=".wav", model_size=whisper_size
-                            )
-                        if t_out:
-                            st.session_state.live_transcript_draft = (
-                                f"{st.session_state.live_transcript_draft} {t_out}".strip()
-                            )
-                            st.success("Recording transcribed!")
-                            st.rerun()
-                        else:
-                            st.warning("No speech detected in recording.")
-                    except Exception as err:
-                        st.error(f"Transcription error: {err}")
-
+        # Audio File Upload (.wav, .mp3, .m4a, .ogg)
+        with st.expander("📁 Upload Recorded Class Audio File (.wav, .mp3, .m4a, .ogg)"):
             uploaded_audio = st.file_uploader(
                 "Upload a recorded class audio file (.wav, .mp3, .m4a, .ogg)",
                 type=["wav", "mp3", "m4a", "ogg"],
@@ -1409,7 +1818,10 @@ elif nav_choice.startswith("🏠"):
 
         with btn_col2:
             if st.button(
-                "✨ Process Lecture", type="primary", use_container_width=True
+                "✨ Process Lecture",
+                key="paste_process_lecture_btn",
+                type="primary",
+                use_container_width=True,
             ):
                 if not transcript_input.strip():
                     st.error("Please paste or upload a transcript first.")
