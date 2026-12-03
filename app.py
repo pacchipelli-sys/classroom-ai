@@ -12,8 +12,12 @@ Features:
    ~6,000 characters is automatically summarized in the background without user intervention
    so long 60–90+ minute lectures never hit Groq's per-minute token limit.
 5. Live percentage progress bar (0% -> 100%) during lecture analysis.
-6. Structured JSON extraction: Executive Summary, Key Takeaways, Markdown Study Notes,
-   Topics, Actionable Assignments/Deadlines, Library, and Interactive Lecture Q&A.
+6. Permanent Storage Vault (Disk + Browser localStorage + JSON Backup) that NEVER deletes
+   notes automatically — notes can only be deleted manually by you with 2-step confirmation.
+7. One-Click Complete Word Document Export (.docx):
+   1. Executive Summary (First)
+   2. Assignments & Deadlines (Second)
+   3. Detailed Study Notes, Key Takeaways & Extra Details (Last)
 """
 
 import concurrent.futures
@@ -150,7 +154,7 @@ st.markdown(
 
 
 # ==============================================================================
-# 2. DATA MODELS & PERSISTENT WORKSPACE STORAGE
+# 2. DATA MODELS, PERMANENT STORAGE & UNIFIED WORD DOCUMENT EXPORT
 # ==============================================================================
 DATA_DIR = Path("classroom_ai_data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -233,6 +237,97 @@ def sync_permanent_browser_vault() -> None:
                             st.session_state.assignments.insert(0, task)
                             existing_task_ids.add(task["id"])
                     save_workspace_data()
+            except Exception:
+                pass
+            if "restore_vault" in st.query_params:
+                del st.query_params["restore_vault"]
+
+    # Step 2: Keep browser localStorage permanently updated whenever lectures/assignments change
+    vault_payload_json = json.dumps(
+        {
+            "lectures": st.session_state.get("lectures", []),
+            "assignments": st.session_state.get("assignments", []),
+        }
+    )
+    escaped_vault = json.dumps(vault_payload_json)
+    has_python_items = "true" if len(st.session_state.get("lectures", [])) > 0 else "false"
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const VAULT_KEY = "classroom_ai_permanent_vault_v1";
+            const pythonHasItems = {has_python_items};
+            const currentVaultStr = {escaped_vault};
+            try {{
+                const pWin = window.parent;
+                const savedRaw = pWin.localStorage.getItem(VAULT_KEY);
+                if (!pythonHasItems && savedRaw) {{
+                    const parsed = JSON.parse(savedRaw);
+                    if (parsed && Array.isArray(parsed.lectures) && parsed.lectures.length > 0) {{
+                        const url = new URL(pWin.location.href);
+                        if (!url.searchParams.has("restore_vault")) {{
+                            url.searchParams.set("restore_vault", encodeURIComponent(savedRaw));
+                            pWin.location.replace(url.toString());
+                            return;
+                        }}
+                    }}
+                }}
+                pWin.localStorage.setItem(VAULT_KEY, currentVaultStr);
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def add_lecture_record(
+    title: str,
+    course: str,
+    source: str,
+    transcript: str,
+    analysis: LectureAnalysisSchema,
+) -> dict:
+    """Creates and persists a structured lecture record and its extracted assignments."""
+    lec_id = str(uuid.uuid4())[:8]
+    now_str = datetime.datetime.now().strftime("%b %d, %Y • %I:%M %p")
+    final_title = title.strip() or analysis.title or "Untitled Lecture"
+    final_course = course.strip() or analysis.course or "General Course"
+
+    record = {
+        "id": lec_id,
+        "title": final_title,
+        "course": final_course,
+        "source": source,
+        "created_at": now_str,
+        "transcript": transcript,
+        "summary": analysis.summary,
+        "key_takeaways": [item.model_dump() for item in analysis.key_takeaways],
+        "notes": analysis.notes,
+        "topics": analysis.topics,
+        "chat_history": [],
+    }
+    st.session_state.lectures.insert(0, record)
+
+    for task in analysis.assignments:
+        st.session_state.assignments.insert(
+            0,
+            {
+                "id": str(uuid.uuid4())[:8],
+                "lecture_id": lec_id,
+                "lecture_title": final_title,
+                "course": final_course,
+                "title": task.title,
+                "details": task.details,
+                "due_date": task.due_date or "No deadline stated",
+                "priority": task.priority or "medium",
+                "completed": False,
+            },
+        )
+
+    save_workspace_data()
     return record
 
 
@@ -253,7 +348,7 @@ def build_complete_word_document(
             if idx > 0:
                 doc.add_page_break()
 
-            title_p = doc.add_heading(lec.get("title", "Untitled Lecture"), level=0)
+            doc.add_heading(lec.get("title", "Untitled Lecture"), level=0)
             meta_p = doc.add_paragraph(
                 f"Course: {lec.get('course', 'General Course')}   |   Date: {lec.get('created_at', '')}"
             )
@@ -402,6 +497,796 @@ def build_complete_word_document(
 
 # ==============================================================================
 # 3. TRANSCRIPT PARSING, CHUNKING & JSON EXTRACTION HELPERS
+# ==============================================================================
+def clean_subtitle_or_transcript(raw_text: str) -> str:
+    """Strips WEBVTT/SRT timestamps and sequence numbers into clean prose."""
+    lines = raw_text.splitlines()
+    cleaned: List[str] = []
+    ts_pattern = re.compile(
+        r"^\d{1,2}:\d{2}(:\d{2})?[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}(:\d{2})?[.,]\d{3}"
+    )
+    for line in lines:
+        s = line.strip()
+        if not s or s.upper() == "WEBVTT" or s.isdigit() or ts_pattern.match(s):
+            continue
+        s = re.sub(r"<[^>]+>", "", s)
+        cleaned.append(s)
+    return re.sub(r"\s+", " ", " ".join(cleaned)).strip()
+
+
+def split_transcript_chunks(text: str, max_chars: int = 6000) -> List[str]:
+    """Splits long transcripts into safe chunks at sentence boundaries."""
+    clean = text.strip()
+    if len(clean) <= max_chars:
+        return [clean]
+    chunks: List[str] = []
+    start = 0
+    while start < len(clean):
+        end = min(start + max_chars, len(clean))
+        if end < len(clean):
+            period_idx = clean.rfind(". ", start + int(max_chars * 0.5), end)
+            if period_idx != -1:
+                end = period_idx + 1
+        chunks.append(clean[start:end].strip())
+        start = end
+    return [c for c in chunks if c]
+
+
+def extract_json_object(raw_response: str) -> dict:
+    """Extracts and repairs JSON from an LLM response safely."""
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_response, flags=re.DOTALL).strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
+    candidate = fenced.group(1) if fenced else cleaned
+
+    first_brace = candidate.find("{")
+    last_brace = candidate.rfind("}")
+    if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+        candidate = candidate[first_brace : last_brace + 1]
+
+    try:
+        return json.loads(candidate)
+    except json.JSONDecodeError:
+        pass
+
+    # Repair unescaped control newlines inside JSON string values
+    repaired_chars: List[str] = []
+    in_string = False
+    escape_next = False
+    for ch in candidate:
+        if escape_next:
+            repaired_chars.append(ch)
+            escape_next = False
+            continue
+        if ch == "\\":
+            repaired_chars.append(ch)
+            escape_next = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            repaired_chars.append(ch)
+            continue
+        if in_string and ch == "\n":
+            repaired_chars.append("\\n")
+            continue
+        if in_string and ch == "\r":
+            continue
+        if in_string and ch == "\t":
+            repaired_chars.append("\\t")
+            continue
+        repaired_chars.append(ch)
+
+    repaired_str = "".join(repaired_chars)
+    repaired_str = re.sub(r",\s*([}\]])", r"\1", repaired_str)
+    try:
+        return json.loads(repaired_str)
+    except Exception:
+        # Regex fallback if model still produced malformed JSON
+        summary_m = re.search(r'"summary"\s*:\s*"(.*?)"\s*,', candidate, flags=re.DOTALL)
+        notes_m = re.search(r'"notes"\s*:\s*"(.*?)"\s*(?:,|\})', candidate, flags=re.DOTALL)
+        return {
+            "title": "Processed Class Lecture",
+            "course": "General Course",
+            "summary": summary_m.group(1).replace("\\n", "\n") if summary_m else cleaned[:600],
+            "notes": notes_m.group(1).replace("\\n", "\n") if notes_m else cleaned,
+            "key_takeaways": [],
+            "topics": [],
+            "assignments": [],
+        }
+
+
+# ==============================================================================
+# 4. GROQ CLOUD & LOCAL OLLAMA INFERENCE CLIENTS
+# ==============================================================================
+def get_default_groq_key() -> str:
+    """Reads GROQ_API_KEY from Streamlit Secrets or environment variables."""
+    try:
+        secret_key = st.secrets.get("GROQ_API_KEY", "")
+        if secret_key:
+            return str(secret_key).strip()
+    except Exception:
+        pass
+    return os.environ.get("GROQ_API_KEY", "").strip()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_active_groq_models(api_key: str) -> List[str]:
+    """Queries Groq /openai/v1/models so only active chat models appear in the dropdown."""
+    fallback_models = [
+        "llama-3.1-8b-instant",
+        "qwen/qwen3-32b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+    ]
+    if not api_key.strip():
+        return fallback_models
+
+    try:
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/models",
+            headers={
+                "Authorization": f"Bearer {api_key.strip()}",
+                "User-Agent": "ClassroomAI/2.0",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [
+                m["id"]
+                for m in data.get("data", [])
+                if isinstance(m, dict)
+                and m.get("id")
+                and not any(
+                    skip in m["id"].lower()
+                    for skip in ("whisper", "guard", "tts", "playai", "embed")
+                )
+            ]
+            if models:
+                preferred = [
+                    "llama-3.1-8b-instant",
+                    "qwen/qwen3-32b",
+                    "openai/gpt-oss-120b",
+                ]
+                ordered = [m for m in preferred if m in models] + [
+                    m for m in sorted(models) if m not in preferred
+                ]
+                return ordered
+    except Exception:
+        pass
+    return fallback_models
+
+
+def call_groq_chat(
+    api_key: str,
+    model: str,
+    prompt: str,
+    system_prompt: str = "",
+    force_json: bool = True,
+) -> str:
+    """Calls Groq Chat Completions with strict JSON mode & automatic fallback on 404/429."""
+    if not api_key.strip():
+        raise RuntimeError("Please enter your Groq API Key in the sidebar.")
+
+    active_models = fetch_active_groq_models(api_key)
+    candidates = [model] + [m for m in active_models if m != model]
+
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    last_error = ""
+    for candidate_model in candidates[:4]:
+        payload_dict: dict = {
+            "model": candidate_model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": 2200,
+        }
+        if force_json:
+            payload_dict["response_format"] = {"type": "json_object"}
+
+        body = json.dumps(payload_dict).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/chat/completions",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {api_key.strip()}",
+                "Content-Type": "application/json",
+                "User-Agent": "ClassroomAI/2.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                return parsed["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as err:
+            err_text = err.read().decode("utf-8", errors="ignore")
+            last_error = f"Groq API error ({err.code}): {err_text}"
+            if err.code in (404, 429, 503):
+                continue
+            raise RuntimeError(last_error) from err
+        except Exception as err:
+            last_error = str(err)
+            continue
+
+    raise RuntimeError(last_error or "All Groq models are temporarily busy.")
+
+
+def transcribe_audio_groq(api_key: str, wav_bytes: bytes, filename: str = "audio.wav") -> str:
+    """Transcribes WAV/MP3 audio via Groq Whisper (`whisper-large-v3-turbo`)."""
+    if not api_key.strip():
+        raise RuntimeError("Groq API Key is required for audio transcription.")
+
+    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
+    parts: List[bytes] = []
+
+    parts.append(f"--{boundary}\r\n".encode("utf-8"))
+    parts.append(
+        b'Content-Disposition: form-data; name="model"\r\n\r\nwhisper-large-v3-turbo\r\n'
+    )
+
+    parts.append(f"--{boundary}\r\n".encode("utf-8"))
+    parts.append(b'Content-Disposition: form-data; name="response_format"\r\n\r\njson\r\n')
+
+    parts.append(f"--{boundary}\r\n".encode("utf-8"))
+    parts.append(
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        b"Content-Type: audio/wav\r\n\r\n".encode("utf-8")
+    )
+    parts.append(wav_bytes)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key.strip()}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "ClassroomAI/2.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return data.get("text", "").strip()
+
+
+def check_ollama_status(base_url: str) -> tuple[bool, List[str]]:
+    """Checks local Ollama availability and lists installed models."""
+    try:
+        req = urllib.request.Request(f"{base_url.rstrip('/')}/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            names = [m["name"] for m in data.get("models", []) if m.get("name")]
+            return True, names or ["llama3.2"]
+    except Exception:
+        return False, ["llama3.2", "mistral", "qwen2.5"]
+
+
+def call_local_ollama(
+    base_url: str,
+    model: str,
+    prompt: str,
+    system_prompt: str = "",
+    force_json: bool = True,
+) -> str:
+    """Calls local Ollama `/api/generate` endpoint."""
+    full_prompt = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
+    payload: dict = {
+        "model": model,
+        "prompt": full_prompt,
+        "stream": False,
+        "options": {"temperature": 0.2},
+    }
+    if force_json:
+        payload["format"] = "json"
+
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/api/generate",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return data.get("response", "")
+
+
+def run_with_live_progress(
+    fn,
+    progress_placeholder,
+    start_pct: int,
+    end_pct: int,
+    status_label: str,
+):
+    """Runs an AI call in a worker thread while smoothly updating a live percentage progress bar."""
+    bar = progress_placeholder.progress(
+        start_pct, text=f"{status_label} ({start_pct}%)"
+    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(fn)
+        current_pct = float(start_pct)
+        while not future.done():
+            time.sleep(0.25)
+            remaining = max(0.0, float(end_pct - 1) - current_pct)
+            current_pct += max(0.25, remaining * 0.08)
+            pct_int = min(end_pct - 1, int(current_pct))
+            bar.progress(pct_int, text=f"{status_label} ({pct_int}%)")
+        result = future.result()
+        bar.progress(end_pct, text=f"{status_label} ({end_pct}%)")
+        return result
+
+
+# ==============================================================================
+# 5. BATCHED LECTURE ANALYSIS PIPELINE (LIVE PROGRESS + AUTO-BATCH MERGE)
+# ==============================================================================
+def process_lecture_ai(
+    engine_mode: str,
+    groq_api_key: str,
+    groq_model: str,
+    ollama_url: str,
+    ollama_model: str,
+    transcript: str,
+    suggested_title: str = "",
+    suggested_course: str = "",
+    progress_placeholder=None,
+    precomputed_digests: Optional[List[str]] = None,
+    precomputed_assignments: Optional[List[dict]] = None,
+    precomputed_chars: int = 0,
+) -> LectureAnalysisSchema:
+    """
+    Processes short or long transcripts safely within Groq's free per-minute token limits
+    by merging any live rolling auto-batches with the final remaining transcript slice.
+    """
+    if progress_placeholder is None:
+        progress_placeholder = st.empty()
+
+    def _call_llm(prompt: str, sys_msg: str = "") -> str:
+        if engine_mode == "cloud":
+            return call_groq_chat(
+                groq_api_key, groq_model, prompt, system_prompt=sys_msg, force_json=True
+            )
+        return call_local_ollama(
+            ollama_url, ollama_model, prompt, system_prompt=sys_msg, force_json=True
+        )
+
+    digests: List[str] = list(precomputed_digests or [])
+    collected_assignments: List[dict] = list(precomputed_assignments or [])
+
+    remaining_text = (
+        transcript[precomputed_chars:].strip()
+        if precomputed_chars > 0 and precomputed_chars < len(transcript)
+        else ("" if precomputed_chars >= len(transcript) and digests else transcript.strip())
+    )
+
+    chunk_limit = 6000 if engine_mode == "cloud" else 12000
+    chunks = split_transcript_chunks(remaining_text, max_chars=chunk_limit) if remaining_text else []
+
+    total_steps = len(chunks) + 1
+    step_idx = 0
+
+    for idx, chunk in enumerate(chunks, start=1):
+        step_idx += 1
+        start_p = int(((step_idx - 1) / total_steps) * 85) + 5
+        end_p = int((step_idx / total_steps) * 85) + 5
+        batch_num = len(digests) + 1
+
+        if idx > 1 and engine_mode == "cloud":
+            progress_placeholder.progress(
+                start_p,
+                text=f"⏳ Pacing batch {batch_num} to stay within free token limits ({start_p}%)...",
+            )
+            time.sleep(8.0)
+
+        map_prompt = (
+            f"Analyze lecture segment {batch_num}. Extract concise study notes and any stated homework/assignments.\n"
+            "Return ONLY valid JSON:\n"
+            '{"section_summary":"2-3 sentences","section_notes":"detailed bullet points with **bold terms**",'
+            '"assignments":[{"title":"task","details":"details","due_date":null,"priority":"high|medium|low"}]}\n\n'
+            f"Transcript Segment {batch_num}:\n{chunk}"
+        )
+        raw_part = run_with_live_progress(
+            lambda p=map_prompt: _call_llm(p),
+            progress_placeholder,
+            start_p,
+            end_p,
+            f"⚡ Analyzing lecture batch {batch_num}",
+        )
+        part_data = extract_json_object(raw_part)
+        digests.append(
+            f"### Segment {batch_num}\n{part_data.get('section_summary', '')}\n{part_data.get('section_notes', '')}"
+        )
+        if isinstance(part_data.get("assignments"), list):
+            collected_assignments.extend(part_data["assignments"])
+
+    combined_source = "\n\n".join(digests) if digests else transcript[:6000]
+    if len(combined_source) > 7500 and engine_mode == "cloud":
+        combined_source = combined_source[:7500]
+
+    reduce_prompt = (
+        "Synthesize these lecture notes into one complete, well-structured academic study record.\n"
+        f"Suggested Title: {suggested_title or 'Infer clear academic title'}\n"
+        f"Suggested Course: {suggested_course or 'Infer course name'}\n"
+        f"Already Detected Assignments: {json.dumps(collected_assignments[:12])}\n\n"
+        "Return ONLY valid JSON with this exact schema:\n"
+        "{\n"
+        '  "title": "Clear Lecture Title",\n'
+        '  "course": "Course Name",\n'
+        '  "summary": "4-6 sentence executive summary of the entire class",\n'
+        '  "key_takeaways": [{"concept": "Concept Name", "explanation": "Clear explanation"}],\n'
+        '  "notes": "Comprehensive Markdown study notes with ## headings, bullet points, and **bold key terms**",\n'
+        '  "topics": ["Topic1", "Topic2"],\n'
+        '  "assignments": [{"title": "Assignment title", "details": "Instructions", "due_date": "Deadline or null", "priority": "high|medium|low"}]\n'
+        "}\n\n"
+        f"Lecture Content:\n{combined_source}"
+    )
+
+    final_raw = run_with_live_progress(
+        lambda: _call_llm(reduce_prompt),
+        progress_placeholder,
+        85,
+        100,
+        "✨ Finalizing Summary, Study Notes & Assignments",
+    )
+    final_dict = extract_json_object(final_raw)
+
+    # Merge any assignments found during rolling batches if final synthesis missed them
+    final_assignments = final_dict.get("assignments") or []
+    if not final_assignments and collected_assignments:
+        final_dict["assignments"] = collected_assignments
+
+    return LectureAnalysisSchema.model_validate(final_dict)
+
+
+# ==============================================================================
+# 6. AUDIO CAPTURE MANAGERS (WINDOWS WASAPI LOOPBACK + CLOUD WEB AUDIO ENGINE)
+# ==============================================================================
+def list_audio_devices(include_loopback: bool = True) -> List[str]:
+    """Lists Windows WASAPI loopback devices (for Zoom/Teams/Bluetooth) or microphones."""
+    if not HAS_PYAUDIO_LOOPBACK or pyaudio is None:
+        return ["Default System Audio"]
+
+    p = pyaudio.PyAudio()
+    devices: List[str] = []
+    try:
+        for idx in range(p.get_device_count()):
+            dev = p.get_device_info_by_index(idx)
+            if dev.get("maxInputChannels", 0) <= 0:
+                continue
+            is_loop = bool(dev.get("isLoopbackDevice", False))
+            if include_loopback and is_loop:
+                devices.append(f"[{idx}] {dev['name']}")
+            elif not include_loopback and not is_loop:
+                devices.append(f"[{idx}] {dev['name']}")
+    except Exception:
+        pass
+    finally:
+        p.terminate()
+
+    return devices or ["Default Audio Device"]
+
+
+class LiveAudioCaptureManager:
+    """Captures Windows system/Bluetooth loopback or mic audio in background 6s chunks."""
+
+    def __init__(self) -> None:
+        self.is_recording = False
+        self.is_paused = False
+        self.transcript_chunks: List[str] = []
+        self.last_error: str = ""
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+    def start(self, device_label: str, groq_api_key: str) -> None:
+        if self.is_paused:
+            self.is_paused = False
+            self.is_recording = True
+            return
+        if self.is_recording:
+            return
+        self.is_recording = True
+        self.is_paused = False
+        self.last_error = ""
+        self._thread = threading.Thread(
+            target=self._capture_loop,
+            args=(device_label, groq_api_key),
+            daemon=True,
+        )
+        self._thread.start()
+
+    def pause(self) -> None:
+        if self.is_recording:
+            self.is_paused = True
+            self.is_recording = False
+
+    def stop(self) -> None:
+        self.is_recording = False
+        self.is_paused = False
+
+    def get_transcript(self) -> str:
+        with self._lock:
+            return " ".join(self.transcript_chunks).strip()
+
+    def _capture_loop(self, device_label: str, groq_api_key: str) -> None:
+        if not HAS_PYAUDIO_LOOPBACK or pyaudio is None:
+            self.last_error = "PyAudioWPatch not installed on this machine."
+            self.is_recording = False
+            return
+
+        m = re.match(r"^\[(\d+)\]", device_label)
+        dev_idx = int(m.group(1)) if m else None
+        p = pyaudio.PyAudio()
+        try:
+            dev_info = (
+                p.get_device_info_by_index(dev_idx)
+                if dev_idx is not None
+                else p.get_default_wasapi_loopback()
+            )
+            rate = int(dev_info.get("defaultSampleRate", 16000))
+            channels = max(1, int(dev_info.get("maxInputChannels", 1)))
+            stream = p.open(
+                format=pyaudio.paInt16,
+                channels=channels,
+                rate=rate,
+                input=True,
+                input_device_index=dev_info["index"],
+                frames_per_buffer=1024,
+            )
+
+            while self.is_recording or self.is_paused:
+                if self.is_paused:
+                    time.sleep(0.2)
+                    continue
+                frames = []
+                num_reads = int((rate / 1024) * 6)
+                for _ in range(num_reads):
+                    if not self.is_recording:
+                        break
+                    frames.append(stream.read(1024, exception_on_overflow=False))
+
+                if not frames:
+                    continue
+
+                raw_pcm = b"".join(frames)
+                samples = np.frombuffer(raw_pcm, dtype=np.int16)
+                if channels > 1:
+                    samples = samples.reshape(-1, channels).mean(axis=1).astype(np.int16)
+
+                rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                if rms < 80.0:
+                    continue
+
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(rate)
+                    wf.writeframes(samples.tobytes())
+
+                try:
+                    text = transcribe_audio_groq(groq_api_key, buf.getvalue(), "chunk.wav")
+                    if text:
+                        with self._lock:
+                            self.transcript_chunks.append(text)
+                except Exception as err:
+                    self.last_error = str(err)
+
+            stream.stop_stream()
+            stream.close()
+        except Exception as err:
+            self.last_error = str(err)
+        finally:
+            p.terminate()
+            self.is_recording = False
+
+
+def render_invisible_browser_audio_engine(
+    rec_state: str, capture_source: str, groq_api_key: str
+) -> None:
+    """
+    Runs a persistent browser Web Audio recorder in a hidden 0x0 iframe so native
+    Streamlit Record/Pause/Stop buttons never disappear or unmount while streaming
+    5-second WAV chunks to Groq Whisper and updating the Live Class Transcript box.
+    """
+    safe_key = json.dumps(groq_api_key.strip())
+    safe_state = json.dumps(rec_state)
+    safe_source = json.dumps(capture_source)
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const STATE = {safe_state};
+            const SOURCE = {safe_source};
+            const API_KEY = {safe_key};
+            const pWin = window.parent;
+
+            if (!pWin.__classroomAudioEngine) {{
+                pWin.__classroomAudioEngine = {{
+                    stream: null,
+                    ctx: null,
+                    processor: null,
+                    buffers: [],
+                    sampleRate: 16000,
+                    activeState: "stopped",
+                    sourceMode: "tab",
+                    apiKey: "",
+                    timer: null
+                }};
+            }}
+            const eng = pWin.__classroomAudioEngine;
+            eng.apiKey = API_KEY;
+
+            function syncTranscriptToParent(newText) {{
+                if (!newText) return;
+                const doc = pWin.document;
+                const areas = doc.querySelectorAll("textarea");
+                for (const ta of areas) {{
+                    const ph = (ta.getAttribute("placeholder") || "").toLowerCase();
+                    if (ph.includes("capture class audio") || ph.includes("live class")) {{
+                        const prev = ta.value || "";
+                        const combined = prev ? (prev.trim() + " " + newText.trim()) : newText.trim();
+                        const setter = Object.getOwnPropertyDescriptor(
+                            pWin.HTMLTextAreaElement.prototype, "value"
+                        ).set;
+                        setter.call(ta, combined);
+                        if (ta._valueTracker) {{
+                            ta._valueTracker.setValue("");
+                        }}
+                        ta.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                        ta.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                        break;
+                    }}
+                }}
+            }}
+
+            function encodeWav(chunks, inputRate) {{
+                let totalLen = 0;
+                for (const c of chunks) totalLen += c.length;
+                if (totalLen < inputRate * 0.5) return null;
+
+                const merged = new Float32Array(totalLen);
+                let offset = 0;
+                for (const c of chunks) {{
+                    merged.set(c, offset);
+                    offset += c.length;
+                }}
+
+                const targetRate = 16000;
+                const ratio = inputRate / targetRate;
+                const outLen = Math.floor(merged.length / ratio);
+                const downsampled = new Int16Array(outLen);
+                let sumSq = 0;
+                for (let i = 0; i < outLen; i++) {{
+                    const s = Math.max(-1, Math.min(1, merged[Math.floor(i * ratio)] || 0));
+                    downsampled[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                    sumSq += downsampled[i] * downsampled[i];
+                }}
+                const rms = Math.sqrt(sumSq / Math.max(1, outLen));
+                if (rms < 90) return null;
+
+                const buffer = new ArrayBuffer(44 + downsampled.length * 2);
+                const view = new DataView(buffer);
+                const writeStr = (off, str) => {{
+                    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+                }};
+                writeStr(0, "RIFF");
+                view.setUint32(4, 36 + downsampled.length * 2, true);
+                writeStr(8, "WAVE");
+                writeStr(12, "fmt ");
+                view.setUint32(16, 16, true);
+                view.setUint16(20, 1, true);
+                view.setUint16(22, 1, true);
+                view.setUint32(24, targetRate, true);
+                view.setUint32(28, targetRate * 2, true);
+                view.setUint16(32, 2, true);
+                view.setUint16(34, 16, true);
+                writeStr(36, "data");
+                view.setUint32(40, downsampled.length * 2, true);
+                for (let i = 0; i < downsampled.length; i++) {{
+                    view.setInt16(44 + i * 2, downsampled[i], true);
+                }}
+                return new Blob([buffer], {{ type: "audio/wav" }});
+            }}
+
+            async function flushAudioChunk() {{
+                if (!eng.buffers.length || !eng.apiKey) return;
+                const copy = eng.buffers.splice(0, eng.buffers.length);
+                const wavBlob = encodeWav(copy, eng.sampleRate);
+                if (!wavBlob) return;
+
+                try {{
+                    const fd = new FormData();
+                    fd.append("file", wavBlob, "live_chunk.wav");
+                    fd.append("model", "whisper-large-v3-turbo");
+                    fd.append("response_format", "json");
+                    const resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {{
+                        method: "POST",
+                        headers: {{ "Authorization": "Bearer " + eng.apiKey }},
+                        body: fd
+                    }});
+                    if (resp.ok) {{
+                        const data = await resp.json();
+                        if (data && data.text) {{
+                            syncTranscriptToParent(data.text);
+                        }}
+                    }}
+                }} catch (e) {{}}
+            }}
+
+            async function startCapture() {{
+                if (eng.stream) return;
+                try {{
+                    if (SOURCE === "tab") {{
+                        eng.stream = await pWin.navigator.mediaDevices.getDisplayMedia({{
+                            video: true,
+                            audio: true
+                        }});
+                    }} else {{
+                        eng.stream = await pWin.navigator.mediaDevices.getUserMedia({{
+                            audio: true
+                        }});
+                    }}
+                    const AudioCtx = pWin.AudioContext || pWin.webkitAudioContext;
+                    eng.ctx = new AudioCtx();
+                    eng.sampleRate = eng.ctx.sampleRate;
+                    const src = eng.ctx.createMediaStreamSource(eng.stream);
+                    eng.processor = eng.ctx.createScriptProcessor(4096, 1, 1);
+                    eng.processor.onaudioprocess = (e) => {{
+                        if (eng.activeState === "recording") {{
+                            eng.buffers.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+                        }}
+                    }};
+                    src.connect(eng.processor);
+                    eng.processor.connect(eng.ctx.destination);
+                    eng.timer = pWin.setInterval(flushAudioChunk, 5000);
+                }} catch (err) {{
+                    console.warn("Audio capture permission notice:", err);
+                }}
+            }}
+
+            async function stopCapture() {{
+                if (eng.timer) {{
+                    pWin.clearInterval(eng.timer);
+                    eng.timer = null;
+                }}
+                await flushAudioChunk();
+                if (eng.processor) {{
+                    try {{ eng.processor.disconnect(); }} catch (e) {{}}
+                    eng.processor = null;
+                }}
+                if (eng.ctx) {{
+                    try {{ await eng.ctx.close(); }} catch (e) {{}}
+                    eng.ctx = null;
+                }}
+                if (eng.stream) {{
+                    eng.stream.getTracks().forEach(t => t.stop());
+                    eng.stream = null;
+                }}
+                eng.buffers = [];
+            }}
+
+            if (STATE === "recording") {{
+                eng.activeState = "recording";
+                startCapture();
+            }} else if (STATE === "paused") {{
+                eng.activeState = "paused";
+                flushAudioChunk();
+            }} else {{
+                eng.activeState = "stopped";
+                stopCapture();
+            }}
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
 # ==============================================================================
 # 7. INITIALIZE SESSION STATE
 # ==============================================================================
@@ -682,6 +1567,7 @@ if selected_lecture is not None:
                                 groq_model,
                                 user_q,
                                 system_prompt=sys_prompt,
+                                force_json=False,
                             )
                             if engine_mode == "cloud"
                             else call_local_ollama(
@@ -689,6 +1575,7 @@ if selected_lecture is not None:
                                 local_model,
                                 user_q,
                                 system_prompt=sys_prompt,
+                                force_json=False,
                             )
                         )
                     except Exception as err:
