@@ -288,7 +288,7 @@ def split_transcript_chunks(text: str, max_chars: int = 6000) -> List[str]:
 
 
 def extract_json_object(raw_response: str) -> dict:
-    """Safely extracts and parses JSON even if wrapped in Markdown code fences."""
+    """Safely extracts, repairs, and parses JSON even if wrapped in Markdown or containing unescaped newlines."""
     cleaned = raw_response.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -298,7 +298,29 @@ def extract_json_object(raw_response: str) -> dict:
     if start != -1 and end != -1 and end > start:
         cleaned = cleaned[start : end + 1]
 
-    return json.loads(cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Attempt lightweight repair: remove trailing commas and escape raw control chars inside strings
+        repaired = re.sub(r",\s*([}\]])", r"\1", cleaned)
+        repaired = repaired.replace("\r\n", "\\n").replace("\n", "\\n").replace("\t", "\\t")
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError:
+            # Final regex field extraction fallback so processing never crashes
+            def _grab_str(key: str, default: str = "") -> str:
+                m = re.search(rf'"{key}"\s*:\s*"(.*?)"(?=\s*,\s*"[a-zA-Z_]+"\s*:|\s*\}})', cleaned, re.DOTALL)
+                return m.group(1).replace('\\"', '"').replace("\\n", "\n") if m else default
+
+            return {
+                "title": _grab_str("title", "Captured Lecture"),
+                "course": _grab_str("course", "General Course"),
+                "summary": _grab_str("summary", cleaned[:400]),
+                "key_takeaways": [],
+                "notes": _grab_str("notes", cleaned),
+                "topics": [],
+                "assignments": [],
+            }
 
 
 # ==============================================================================
@@ -372,8 +394,9 @@ def call_groq_chat(
     user_prompt: str,
     messages_override: Optional[List[dict]] = None,
     system_prompt: str = "",
+    json_mode: bool = False,
 ) -> str:
-    """Calls Groq Chat Completions with automatic rate-limit wait and model fallback."""
+    """Calls Groq Chat Completions with automatic rate-limit wait, JSON enforcement, and model fallback."""
     if not api_key.strip():
         raise ValueError("Groq API key is missing.")
 
@@ -392,14 +415,16 @@ def call_groq_chat(
 
     for candidate in candidate_models[:4]:
         for attempt in range(2):
-            payload = json.dumps(
-                {
-                    "model": candidate,
-                    "messages": messages,
-                    "temperature": 0.2,
-                    "max_tokens": 2048,
-                }
-            ).encode("utf-8")
+            body_dict = {
+                "model": candidate,
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": 2048,
+            }
+            if json_mode or "Return ONLY JSON" in user_prompt or "Return ONLY valid JSON" in user_prompt:
+                body_dict["response_format"] = {"type": "json_object"}
+
+            payload = json.dumps(body_dict).encode("utf-8")
 
             req = urllib.request.Request(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -418,6 +443,11 @@ def call_groq_chat(
             except urllib.error.HTTPError as e:
                 err_text = e.read().decode("utf-8", errors="ignore")
                 last_error = f"Groq API error ({e.code}): {err_text}"
+                if e.code == 400 and "response_format" in err_text:
+                    # Retry same model without response_format if model doesn't support strict JSON mode
+                    body_dict.pop("response_format", None)
+                    payload = json.dumps(body_dict).encode("utf-8")
+                    continue
                 if e.code == 404:
                     # Model not enabled on account -> immediately try next candidate model
                     break
