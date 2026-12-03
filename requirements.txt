@@ -1,3 +1,4 @@
 streamlit>=1.39.0
-     pydantic>=2.0.0
-     numpy
+pydantic>=2.0.0
+numpy
+python-docx>=1.1.0
