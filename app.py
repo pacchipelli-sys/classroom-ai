@@ -4,17 +4,16 @@ Classroom AI — Hybrid Cloud & Offline Lecture Capture & Study Workspace
 Features:
 1. Works 24/7 on Streamlit Cloud (Phone, Tablet, Laptop) via Groq Cloud API + Secrets,
    and offline on Windows laptops via Local Ollama + WASAPI Loopback.
-2. Permanent native Streamlit controls (Record, Pause, Stop, Process Lecture) that never
-   disappear or unmount during reruns.
-3. Real-time live transcript streaming while capturing Zoom / Meet / Teams tab audio
-   (including Bluetooth earbuds & wired headphones) or Microphone speech.
-4. Automatic Live Rolling Batch Processing: As live transcript grows during class, every
-   ~6,000 characters is automatically summarized in the background without user intervention
-   so long 60–90+ minute lectures never hit Groq's per-minute token limit.
-5. Live percentage progress bar (0% -> 100%) during lecture analysis.
-6. Permanent Storage Vault (Disk + Browser localStorage + JSON Backup) that NEVER deletes
+2. Workspace Navigation (Capture & Upload, Library, Assignments) placed right at the top
+   of the sidebar above AI Engine settings, styled as sleek interactive cards.
+3. Permanent native Streamlit controls (Record, Pause, Stop, Process Lecture) + uninterrupted
+   background live audio capture and background AI note extraction across all pages.
+4. Automatic Live Rolling Batch Processing: Every ~6,000 characters of live transcript is
+   automatically summarized in the background without user intervention so long 60–90+ minute
+   lectures never hit Groq's per-minute token limit.
+5. Permanent Storage Vault (Disk + Browser localStorage + JSON Backup) that NEVER deletes
    notes automatically — notes can only be deleted manually by you with 2-step confirmation.
-7. One-Click Complete Word Document Export (.docx):
+6. One-Click Complete Word Document Export (.docx) per individual lecture OR all combined:
    1. Executive Summary (First)
    2. Assignments & Deadlines (Second)
    3. Detailed Study Notes, Key Takeaways & Extra Details (Last)
@@ -65,7 +64,7 @@ except Exception:
 
 
 # ==============================================================================
-# 1. PAGE CONFIG & DESIGN TOKENS
+# 1. PAGE CONFIG & MODERN AESTHETIC DESIGN SYSTEM
 # ==============================================================================
 st.set_page_config(
     page_title="Classroom AI — Lecture Notes & Assignments",
@@ -77,75 +76,193 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+    html, body, [class*="css"] {
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
     .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2.5rem;
-        max-width: 1180px;
+        padding-top: 1.4rem;
+        padding-bottom: 3rem;
+        max-width: 1200px;
+    }
+
+    /* Sidebar Glass & Navigation Pill Styling */
+    [data-testid="stSidebar"] {
+        border-right: 1px solid rgba(99, 102, 241, 0.16);
+    }
+    .sidebar-brand {
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(168, 85, 247, 0.10));
+        border: 1px solid rgba(99, 102, 241, 0.28);
+        border-radius: 16px;
+        padding: 0.9rem 1rem;
+        margin-bottom: 0.95rem;
+    }
+    .sidebar-brand-title {
+        font-size: 1.28rem;
+        font-weight: 800;
+        background: linear-gradient(90deg, #6366f1, #a855f7, #0ea5e9);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        margin: 0;
+    }
+    .sidebar-brand-sub {
+        font-size: 0.78rem;
+        opacity: 0.78;
+        margin-top: 0.15rem;
+    }
+    [data-testid="stSidebar"] div[role="radiogroup"] > label {
+        background: rgba(128, 128, 128, 0.06);
+        border: 1px solid rgba(128, 128, 128, 0.14);
+        border-radius: 12px;
+        padding: 0.56rem 0.85rem;
+        margin-bottom: 0.42rem;
+        transition: all 0.2s ease;
+        cursor: pointer;
+    }
+    [data-testid="stSidebar"] div[role="radiogroup"] > label:hover {
+        border-color: rgba(99, 102, 241, 0.55);
+        background: rgba(99, 102, 241, 0.09);
+        transform: translateX(3px);
+    }
+    [data-testid="stSidebar"] div[role="radiogroup"] > label[data-checked="true"],
+    [data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) {
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.20), rgba(168, 85, 247, 0.15));
+        border: 1px solid rgba(99, 102, 241, 0.72);
+        box-shadow: 0 4px 14px rgba(99, 102, 241, 0.16);
+        font-weight: 700;
+    }
+
+    /* Hero Header & Workspace KPI Banner */
+    .hero-card {
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.11) 0%, rgba(168, 85, 247, 0.08) 50%, rgba(14, 165, 233, 0.09) 100%);
+        border: 1px solid rgba(99, 102, 241, 0.26);
+        border-radius: 20px;
+        padding: 1.55rem 1.85rem;
+        margin-bottom: 1.4rem;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
     }
     .hero-title {
-        font-size: 2.15rem;
+        font-size: 2.1rem;
         font-weight: 800;
-        letter-spacing: -0.02em;
-        margin-bottom: 0.2rem;
+        letter-spacing: -0.025em;
+        background: linear-gradient(90deg, #6366f1, #a855f7, #0ea5e9);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        margin-bottom: 0.25rem;
     }
     .hero-subtitle {
-        font-size: 0.98rem;
-        opacity: 0.78;
-        margin-bottom: 1.25rem;
+        font-size: 0.96rem;
+        opacity: 0.84;
+        margin-bottom: 0;
     }
+    .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0.9rem;
+        margin-top: 1.1rem;
+    }
+    .kpi-box {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(128, 128, 128, 0.20);
+        border-radius: 14px;
+        padding: 0.72rem 1rem;
+        backdrop-filter: blur(8px);
+    }
+    .kpi-label {
+        font-size: 0.74rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        opacity: 0.72;
+        font-weight: 600;
+    }
+    .kpi-value {
+        font-size: 1.3rem;
+        font-weight: 800;
+        margin-top: 0.12rem;
+    }
+
+    /* Status Pills & Live Recording Pulse */
     .status-pill-ready {
-        background: rgba(16, 185, 129, 0.14);
-        border: 1px solid rgba(16, 185, 129, 0.45);
+        background: rgba(16, 185, 129, 0.13);
+        border: 1px solid rgba(16, 185, 129, 0.42);
         color: #10b981;
         padding: 0.55rem 0.85rem;
-        border-radius: 10px;
+        border-radius: 11px;
         font-weight: 600;
-        font-size: 0.88rem;
-        margin-top: 0.4rem;
+        font-size: 0.84rem;
+        margin-top: 0.45rem;
     }
     .status-pill-warn {
-        background: rgba(245, 158, 11, 0.14);
-        border: 1px solid rgba(245, 158, 11, 0.45);
+        background: rgba(245, 158, 11, 0.13);
+        border: 1px solid rgba(245, 158, 11, 0.42);
         color: #f59e0b;
         padding: 0.55rem 0.85rem;
-        border-radius: 10px;
+        border-radius: 11px;
         font-weight: 600;
-        font-size: 0.88rem;
-        margin-top: 0.4rem;
+        font-size: 0.84rem;
+        margin-top: 0.45rem;
+    }
+    @keyframes pulseBorder {
+        0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+        70% { box-shadow: 0 0 0 9px rgba(239, 68, 68, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
     }
     .rec-banner-active {
-        background: rgba(239, 68, 68, 0.12);
-        border: 1px solid rgba(239, 68, 68, 0.45);
-        padding: 0.65rem 1rem;
-        border-radius: 10px;
+        background: linear-gradient(90deg, rgba(239, 68, 68, 0.16), rgba(244, 63, 94, 0.10));
+        border: 1px solid rgba(239, 68, 68, 0.58);
+        padding: 0.82rem 1.15rem;
+        border-radius: 14px;
         font-weight: 600;
-        margin-bottom: 0.75rem;
+        margin-bottom: 0.9rem;
+        animation: pulseBorder 2s infinite;
     }
     .rec-banner-idle {
-        background: rgba(100, 116, 139, 0.10);
-        border: 1px solid rgba(100, 116, 139, 0.30);
-        padding: 0.65rem 1rem;
-        border-radius: 10px;
+        background: rgba(128, 128, 128, 0.07);
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        padding: 0.8rem 1.15rem;
+        border-radius: 14px;
         font-weight: 500;
-        margin-bottom: 0.75rem;
+        margin-bottom: 0.9rem;
+    }
+
+    /* Buttons, Tabs & Content Cards */
+    .stButton > button, .stDownloadButton > button {
+        border-radius: 12px !important;
+        font-weight: 600 !important;
+        transition: all 0.18s ease !important;
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 5px 15px rgba(99, 102, 241, 0.24);
     }
     .takeaway-card {
-        border: 1px solid rgba(128, 128, 128, 0.25);
-        border-radius: 12px;
-        padding: 0.85rem 1rem;
-        margin-bottom: 0.65rem;
-        background: rgba(128, 128, 128, 0.04);
+        border: 1px solid rgba(99, 102, 241, 0.26);
+        border-left: 4px solid #6366f1;
+        border-radius: 14px;
+        padding: 1rem 1.2rem;
+        margin-bottom: 0.78rem;
+        background: rgba(99, 102, 241, 0.05);
     }
     .topic-badge {
         display: inline-block;
-        padding: 0.22rem 0.65rem;
+        padding: 0.26rem 0.75rem;
         border-radius: 999px;
         font-size: 0.78rem;
         font-weight: 600;
-        background: rgba(99, 102, 241, 0.15);
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.18), rgba(168, 85, 247, 0.16));
+        border: 1px solid rgba(99, 102, 241, 0.32);
         color: #818cf8;
-        margin-right: 0.35rem;
-        margin-bottom: 0.35rem;
+        margin-right: 0.4rem;
+        margin-bottom: 0.4rem;
+    }
+    .section-label {
+        font-size: 0.75rem;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        opacity: 0.70;
+        font-weight: 700;
+        margin-bottom: 0.45rem;
     }
     </style>
     """,
@@ -154,11 +271,11 @@ st.markdown(
 
 
 # ==============================================================================
-# 2. DATA MODELS, PERMANENT STORAGE & UNIFIED WORD DOCUMENT EXPORT
+# 2. DATA SCHEMAS & PERMANENT STORAGE HELPERS
 # ==============================================================================
 DATA_DIR = Path("classroom_ai_data")
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-WORKSPACE_FILE = DATA_DIR / "workspace.json"
+DATA_DIR.mkdir(exist_ok=True)
+DB_FILE = DATA_DIR / "workspace.json"
 
 
 class KeyTakeawayItem(BaseModel):
@@ -166,120 +283,114 @@ class KeyTakeawayItem(BaseModel):
     explanation: str = Field(default="")
 
 
-class ExtractedAssignmentItem(BaseModel):
-    title: str = Field(default="Review Lecture Material")
-    details: str = Field(default="")
-    due_date: Optional[str] = Field(default=None)
+class AssignmentItem(BaseModel):
+    title: str = Field(default="Untitled Task")
+    due_date: str = Field(default="Not specified")
     priority: str = Field(default="medium")
+    details: str = Field(default="")
 
 
 class LectureAnalysisSchema(BaseModel):
-    title: str = Field(default="Untitled Lecture")
+    title: str = Field(default="Class Lecture")
     course: str = Field(default="General Course")
     summary: str = Field(default="")
-    key_takeaways: List[KeyTakeawayItem] = Field(default_factory=list)
     notes: str = Field(default="")
+    key_takeaways: List[KeyTakeawayItem] = Field(default_factory=list)
+    assignments: List[AssignmentItem] = Field(default_factory=list)
     topics: List[str] = Field(default_factory=list)
-    assignments: List[ExtractedAssignmentItem] = Field(default_factory=list)
 
 
 def load_workspace_data() -> dict:
-    """Loads saved lectures and assignments from local disk safely."""
-    if WORKSPACE_FILE.exists():
+    if DB_FILE.exists():
         try:
-            raw = json.loads(WORKSPACE_FILE.read_text(encoding="utf-8"))
-            return {
-                "lectures": raw.get("lectures", []),
-                "assignments": raw.get("assignments", []),
-            }
+            with open(DB_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    data.setdefault("lectures", [])
+                    data.setdefault("assignments", [])
+                    return data
         except Exception:
             pass
     return {"lectures": [], "assignments": []}
 
 
 def save_workspace_data() -> None:
-    """Persists current session lectures and assignments to disk and triggers browser vault sync."""
+    payload = {
+        "lectures": st.session_state.lectures,
+        "assignments": st.session_state.assignments,
+    }
     try:
-        payload = {
-            "lectures": st.session_state.get("lectures", []),
-            "assignments": st.session_state.get("assignments", []),
-        }
-        WORKSPACE_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with open(DB_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
     except Exception:
         pass
-    st.session_state.workspace_dirty = True
 
 
 def sync_permanent_browser_vault() -> None:
     """
-    Synchronizes all lectures & assignments with the browser's permanent `localStorage`
-    so notes survive Streamlit Cloud container restarts/sleep and NEVER auto-delete.
+    Mirrors all lectures and assignments into browser localStorage so notes persist
+    permanently across Streamlit Cloud container restarts and are NEVER auto-deleted.
     """
-    if "browser_vault_hydrated" not in st.session_state:
-        st.session_state.browser_vault_hydrated = False
-
-    # Step 1: On initial page load, recover saved vault from browser localStorage via query param if disk was reset
-    if not st.session_state.browser_vault_hydrated:
-        st.session_state.browser_vault_hydrated = True
-        qp_vault = st.query_params.get("restore_vault", "")
-        if qp_vault:
+    try:
+        raw_restore = st.query_params.get("restore_vault", "")
+        if raw_restore and not st.session_state.get("vault_restored_once"):
+            decoded = json.loads(urllib.parse.unquote(raw_restore))
+            existing_ids = {x.get("id") for x in st.session_state.lectures}
+            for lec in reversed(decoded.get("lectures", [])):
+                if lec.get("id") and lec["id"] not in existing_ids:
+                    st.session_state.lectures.insert(0, lec)
+                    existing_ids.add(lec["id"])
+            existing_tids = {t.get("id") for t in st.session_state.assignments}
+            for task in reversed(decoded.get("assignments", [])):
+                if task.get("id") and task["id"] not in existing_tids:
+                    st.session_state.assignments.insert(0, task)
+                    existing_tids.add(task["id"])
+            save_workspace_data()
+            st.session_state.vault_restored_once = True
             try:
-                decoded = json.loads(urllib.parse.unquote(qp_vault))
-                if isinstance(decoded, dict):
-                    existing_ids = {x["id"] for x in st.session_state.lectures}
-                    for lec in reversed(decoded.get("lectures", [])):
-                        if lec.get("id") and lec["id"] not in existing_ids:
-                            st.session_state.lectures.insert(0, lec)
-                            existing_ids.add(lec["id"])
-                    existing_task_ids = {t["id"] for t in st.session_state.assignments}
-                    for task in reversed(decoded.get("assignments", [])):
-                        if task.get("id") and task["id"] not in existing_task_ids:
-                            st.session_state.assignments.insert(0, task)
-                            existing_task_ids.add(task["id"])
-                    save_workspace_data()
+                del st.query_params["restore_vault"]
             except Exception:
                 pass
-            if "restore_vault" in st.query_params:
-                del st.query_params["restore_vault"]
+    except Exception:
+        pass
 
-    # Step 2: Keep browser localStorage permanently updated whenever lectures/assignments change
-    vault_payload_json = json.dumps(
+    vault_json = json.dumps(
         {
-            "lectures": st.session_state.get("lectures", []),
-            "assignments": st.session_state.get("assignments", []),
-        }
+            "lectures": st.session_state.lectures,
+            "assignments": st.session_state.assignments,
+        },
+        ensure_ascii=False,
     )
-    escaped_vault = json.dumps(vault_payload_json)
-    has_python_items = "true" if len(st.session_state.get("lectures", [])) > 0 else "false"
-
+    vault_b64 = json.dumps(vault_json)
+    has_lectures = "true" if len(st.session_state.lectures) > 0 else "false"
     components.html(
         f"""
         <script>
         (function() {{
-            const VAULT_KEY = "classroom_ai_permanent_vault_v1";
-            const pythonHasItems = {has_python_items};
-            const currentVaultStr = {escaped_vault};
+            const KEY = "classroom_ai_permanent_vault_v1";
+            const currentData = {vault_b64};
+            const hasLectures = {has_lectures};
             try {{
-                const pWin = window.parent;
-                const savedRaw = pWin.localStorage.getItem(VAULT_KEY);
-                if (!pythonHasItems && savedRaw) {{
-                    const parsed = JSON.parse(savedRaw);
-                    if (parsed && Array.isArray(parsed.lectures) && parsed.lectures.length > 0) {{
-                        const url = new URL(pWin.location.href);
-                        if (!url.searchParams.has("restore_vault")) {{
-                            url.searchParams.set("restore_vault", encodeURIComponent(savedRaw));
-                            pWin.location.replace(url.toString());
-                            return;
+                if (hasLectures) {{
+                    window.parent.localStorage.setItem(KEY, currentData);
+                }} else {{
+                    const saved = window.parent.localStorage.getItem(KEY);
+                    if (saved && saved.length > 40) {{
+                        const parsed = JSON.parse(saved);
+                        if (parsed && Array.isArray(parsed.lectures) && parsed.lectures.length > 0) {{
+                            const url = new URL(window.parent.location.href);
+                            if (!url.searchParams.has("restore_vault")) {{
+                                url.searchParams.set("restore_vault", encodeURIComponent(saved));
+                                window.parent.history.replaceState(null, "", url.toString());
+                            }}
                         }}
                     }}
                 }}
-                pWin.localStorage.setItem(VAULT_KEY, currentVaultStr);
             }} catch (e) {{}}
         }})();
         </script>
         """,
         height=0,
-        width=0,
     )
 
 
@@ -290,11 +401,10 @@ def add_lecture_record(
     transcript: str,
     analysis: LectureAnalysisSchema,
 ) -> dict:
-    """Creates and persists a structured lecture record and its extracted assignments."""
-    lec_id = str(uuid.uuid4())[:8]
     now_str = datetime.datetime.now().strftime("%b %d, %Y • %I:%M %p")
-    final_title = title.strip() or analysis.title or "Untitled Lecture"
-    final_course = course.strip() or analysis.course or "General Course"
+    lec_id = f"lec_{uuid.uuid4().hex[:10]}"
+    final_title = title.strip() if title.strip() else analysis.title
+    final_course = course.strip() if course.strip() else analysis.course
 
     record = {
         "id": lec_id,
@@ -304,8 +414,8 @@ def add_lecture_record(
         "created_at": now_str,
         "transcript": transcript,
         "summary": analysis.summary,
-        "key_takeaways": [item.model_dump() for item in analysis.key_takeaways],
         "notes": analysis.notes,
+        "key_takeaways": [k.model_dump() for k in analysis.key_takeaways],
         "topics": analysis.topics,
         "chat_history": [],
     }
@@ -315,14 +425,13 @@ def add_lecture_record(
         st.session_state.assignments.insert(
             0,
             {
-                "id": str(uuid.uuid4())[:8],
+                "id": f"task_{uuid.uuid4().hex[:10]}",
                 "lecture_id": lec_id,
-                "lecture_title": final_title,
                 "course": final_course,
                 "title": task.title,
+                "due_date": task.due_date,
+                "priority": task.priority,
                 "details": task.details,
-                "due_date": task.due_date or "No deadline stated",
-                "priority": task.priority or "medium",
                 "completed": False,
             },
         )
@@ -331,105 +440,91 @@ def add_lecture_record(
     return record
 
 
-def build_complete_word_document(
-    lectures: List[dict], all_assignments: List[dict]
-) -> tuple[bytes, str, str]:
+def build_complete_word_document(lectures: List[dict], all_assignments: List[dict]) -> tuple:
     """
-    Generates ONE unified Word document containing for each lecture:
-      1. Executive Summary (First)
-      2. Assignments & Deadlines (Second)
-      3. Detailed Study Notes, Key Takeaways & Extra Details (Last)
-    Uses native `.docx` via `python-docx` if installed, or a clean Word-compatible `.doc` fallback.
+    Exports one or multiple lectures into a single unified Word document in exact order:
+      1. Executive Summary
+      2. Assignments & Deadlines
+      3. Detailed Study Notes, Key Takeaways & Extra Details
     """
     if HAS_PYTHON_DOCX and Document is not None:
         doc = Document()
+        title_p = doc.add_heading("Classroom AI — Complete Study & Lecture Report", level=0)
+        if title_p.runs and RGBColor is not None:
+            title_p.runs[0].font.color.rgb = RGBColor(79, 70, 229)
 
-        for idx, lec in enumerate(lectures):
-            if idx > 0:
+        meta_p = doc.add_paragraph(
+            f"Generated on {datetime.datetime.now().strftime('%B %d, %Y at %I:%M %p')}  |  "
+            f"Lectures Included: {len(lectures)}"
+        )
+        if meta_p.runs and Pt is not None:
+            meta_p.runs[0].font.size = Pt(10)
+
+        for idx, lec in enumerate(lectures, start=1):
+            if idx > 1:
                 doc.add_page_break()
 
-            doc.add_heading(lec.get("title", "Untitled Lecture"), level=0)
-            meta_p = doc.add_paragraph(
+            doc.add_heading(f"{idx}. {lec.get('title', 'Untitled Lecture')}", level=1)
+            doc.add_paragraph(
                 f"Course: {lec.get('course', 'General Course')}   |   Date: {lec.get('created_at', '')}"
             )
-            if meta_p.runs:
-                meta_p.runs[0].font.color.rgb = RGBColor(100, 116, 139)
-                meta_p.runs[0].font.size = Pt(10)
 
-            # ------------------------------------------------------------------
-            # 1. FIRST: EXECUTIVE SUMMARY
-            # ------------------------------------------------------------------
-            doc.add_heading("1. Executive Summary", level=1)
-            doc.add_paragraph(
-                lec.get("summary", "").strip() or "No summary recorded."
-            )
+            # 1. EXECUTIVE SUMMARY (FIRST)
+            doc.add_heading("1. Executive Summary", level=2)
+            doc.add_paragraph(lec.get("summary", "No summary available."))
 
-            # ------------------------------------------------------------------
-            # 2. SECOND: ASSIGNMENTS & DEADLINES
-            # ------------------------------------------------------------------
-            doc.add_heading("2. Assignments & Deadlines", level=1)
+            # 2. ASSIGNMENTS & DEADLINES (SECOND)
+            doc.add_heading("2. Assignments & Deadlines", level=2)
             lec_tasks = [
-                a
-                for a in all_assignments
-                if a.get("lecture_id") == lec.get("id")
+                a for a in all_assignments if a.get("lecture_id") == lec.get("id")
             ]
             if not lec_tasks:
-                doc.add_paragraph(
-                    "No assignments or deadlines were stated in this lecture."
-                )
+                doc.add_paragraph("No assignments or deadlines were extracted from this lecture.")
             else:
-                for task in lec_tasks:
-                    status_box = "[Completed]" if task.get("completed") else "[Pending]"
+                for t in lec_tasks:
+                    status_tag = "[Completed]" if t.get("completed") else "[Pending]"
                     p = doc.add_paragraph(style="List Bullet")
-                    run_title = p.add_run(
-                        f"{status_box} {task.get('title', 'Assignment')} "
-                    )
-                    run_title.bold = True
+                    run_t = p.add_run(f"{status_tag} {t.get('title', 'Task')}")
+                    run_t.bold = True
                     p.add_run(
-                        f"(Due: {task.get('due_date', 'No deadline stated')} | Priority: {str(task.get('priority', 'medium')).upper()})"
+                        f" — Due: {t.get('due_date', 'Not specified')} "
+                        f"(Priority: {str(t.get('priority', 'medium')).upper()})"
                     )
-                    if task.get("details"):
-                        det_p = doc.add_paragraph(f"   Details: {task['details']}")
-                        if det_p.runs:
-                            det_p.runs[0].font.size = Pt(10)
+                    if t.get("details"):
+                        doc.add_paragraph(f"Details: {t['details']}")
 
-            # ------------------------------------------------------------------
-            # 3. LAST: DETAILED STUDY NOTES & EXTRA DETAILS
-            # ------------------------------------------------------------------
-            doc.add_heading("3. Detailed Study Notes & Extra Details", level=1)
+            # 3. DETAILED STUDY NOTES, KEY TAKEAWAYS & EXTRA DETAILS (LAST)
+            doc.add_heading("3. Detailed Study Notes, Key Takeaways & Extra Details", level=2)
+            takeaways = lec.get("key_takeaways", [])
+            if takeaways:
+                doc.add_heading("Key Concepts & Takeaways", level=3)
+                for item in takeaways:
+                    p = doc.add_paragraph(style="List Bullet")
+                    c_run = p.add_run(f"{item.get('concept', 'Concept')}: ")
+                    c_run.bold = True
+                    p.add_run(item.get("explanation", ""))
 
-            notes_text = lec.get("notes", "").strip()
+            notes_text = lec.get("notes", "")
             if notes_text:
+                doc.add_heading("Comprehensive Study Notes", level=3)
                 for raw_line in notes_text.splitlines():
                     line = raw_line.strip()
                     if not line:
                         continue
                     if line.startswith("### "):
-                        doc.add_heading(line[4:].strip(), level=3)
+                        doc.add_heading(line[4:], level=4)
                     elif line.startswith("## "):
-                        doc.add_heading(line[3:].strip(), level=2)
+                        doc.add_heading(line[3:], level=3)
                     elif line.startswith("# "):
-                        doc.add_heading(line[2:].strip(), level=2)
-                    elif line.startswith(("- ", "* ", "• ")):
-                        clean_bullet = re.sub(r"\*\*(.*?)\*\*", r"\1", line[2:].strip())
-                        doc.add_paragraph(clean_bullet, style="List Bullet")
+                        doc.add_heading(line[2:], level=3)
+                    elif line.startswith(("- ", "* ")):
+                        doc.add_paragraph(line[2:].replace("**", ""), style="List Bullet")
                     else:
-                        clean_para = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
-                        doc.add_paragraph(clean_para)
-
-            takeaways = lec.get("key_takeaways", [])
-            if takeaways:
-                doc.add_heading("Key Concepts & Takeaways", level=2)
-                for item in takeaways:
-                    p = doc.add_paragraph(style="List Bullet")
-                    r1 = p.add_run(f"{item.get('concept', 'Concept')}: ")
-                    r1.bold = True
-                    p.add_run(item.get("explanation", ""))
+                        doc.add_paragraph(line.replace("**", ""))
 
             topics = lec.get("topics", [])
             if topics:
-                doc.add_heading("Topics Covered", level=2)
-                doc.add_paragraph(", ".join(f"#{t}" for t in topics))
+                doc.add_paragraph(f"Topics Covered: {', '.join(topics)}")
 
         buf = io.BytesIO()
         doc.save(buf)
@@ -439,249 +534,123 @@ def build_complete_word_document(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
 
-    # Fallback: Rich HTML-based Word Document (.doc) opens natively in Microsoft Word & Google Docs
+    # Clean Word-compatible HTML (.doc) fallback if python-docx is not installed
     html_parts = [
         "<html><head><meta charset='utf-8'><style>"
-        "body{font-family:Calibri,Arial,sans-serif;line-height:1.5;color:#111827;}"
-        "h1{color:#1e3a8a;border-bottom:2px solid #cbd5e1;padding-bottom:4px;}"
-        "h2{color:#0f172a;margin-top:18px;}"
-        ".meta{color:#64748b;font-size:11pt;margin-bottom:16px;}"
-        "</style></head><body>"
+        "body{font-family:Calibri,Arial,sans-serif;line-height:1.5;color:#111;}"
+        "h1{color:#4f46e5;}h2{color:#1e293b;border-bottom:1px solid #cbd5e1;padding-bottom:4px;}"
+        "</style></head><body>",
+        "<h1>Classroom AI — Complete Study & Lecture Report</h1>",
     ]
-    for idx, lec in enumerate(lectures):
-        if idx > 0:
-            html_parts.append("<br style='page-break-before:always;' />")
-        html_parts.append(f"<h1>{lec.get('title', 'Untitled Lecture')}</h1>")
-        html_parts.append(
-            f"<div class='meta'>Course: {lec.get('course', 'General Course')} | Date: {lec.get('created_at', '')}</div>"
-        )
-        html_parts.append("<h2>1. Executive Summary</h2>")
-        html_parts.append(f"<p>{lec.get('summary', '')}</p>")
-
-        html_parts.append("<h2>2. Assignments &amp; Deadlines</h2>")
-        lec_tasks = [
-            a for a in all_assignments if a.get("lecture_id") == lec.get("id")
-        ]
+    for idx, lec in enumerate(lectures, start=1):
+        html_parts.append(f"<h1>{idx}. {lec.get('title', 'Lecture')}</h1>")
+        html_parts.append(f"<p><b>Course:</b> {lec.get('course', '')} | <b>Date:</b> {lec.get('created_at', '')}</p>")
+        html_parts.append(f"<h2>1. Executive Summary</h2><p>{lec.get('summary', '')}</p>")
+        html_parts.append("<h2>2. Assignments & Deadlines</h2><ul>")
+        lec_tasks = [a for a in all_assignments if a.get("lecture_id") == lec.get("id")]
         if not lec_tasks:
-            html_parts.append("<p>No assignments or deadlines stated.</p>")
+            html_parts.append("<li>No assignments extracted.</li>")
         else:
-            html_parts.append("<ul>")
             for t in lec_tasks:
                 html_parts.append(
-                    f"<li><strong>{t.get('title', '')}</strong> — Due: {t.get('due_date', 'No deadline')} "
-                    f"({str(t.get('priority', 'medium')).upper()})<br/>{t.get('details', '')}</li>"
+                    f"<li><b>{t.get('title', '')}</b> — Due: {t.get('due_date', '')} ({t.get('details', '')})</li>"
                 )
-            html_parts.append("</ul>")
-
-        html_parts.append("<h2>3. Detailed Study Notes &amp; Extra Details</h2>")
-        notes_html = (
-            lec.get("notes", "")
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\n", "<br/>")
-        )
-        html_parts.append(f"<div>{notes_html}</div>")
-
-        if lec.get("key_takeaways"):
-            html_parts.append("<h3>Key Concepts &amp; Takeaways</h3><ul>")
-            for item in lec["key_takeaways"]:
-                html_parts.append(
-                    f"<li><strong>{item.get('concept', '')}:</strong> {item.get('explanation', '')}</li>"
-                )
-            html_parts.append("</ul>")
-
+        html_parts.append("</ul>")
+        html_parts.append("<h2>3. Detailed Study Notes, Key Takeaways & Extra Details</h2>")
+        html_parts.append(f"<pre style='white-space:pre-wrap;font-family:Calibri,sans-serif;'>{lec.get('notes', '')}</pre>")
     html_parts.append("</body></html>")
-    return "".join(html_parts).encode("utf-8"), "doc", "application/msword"
+    return "\n".join(html_parts).encode("utf-8"), "doc", "application/msword"
 
 
 # ==============================================================================
-# 3. TRANSCRIPT PARSING, CHUNKING & JSON EXTRACTION HELPERS
+# 3. AI ENGINE HELPERS (GROQ CLOUD + LOCAL OLLAMA + AUTO-BATCHING)
 # ==============================================================================
-def clean_subtitle_or_transcript(raw_text: str) -> str:
-    """Strips WEBVTT/SRT timestamps and sequence numbers into clean prose."""
-    lines = raw_text.splitlines()
-    cleaned: List[str] = []
-    ts_pattern = re.compile(
-        r"^\d{1,2}:\d{2}(:\d{2})?[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}(:\d{2})?[.,]\d{3}"
-    )
-    for line in lines:
-        s = line.strip()
-        if not s or s.upper() == "WEBVTT" or s.isdigit() or ts_pattern.match(s):
-            continue
-        s = re.sub(r"<[^>]+>", "", s)
-        cleaned.append(s)
-    return re.sub(r"\s+", " ", " ".join(cleaned)).strip()
+PREFERRED_GROQ_MODELS = [
+    "llama-3.1-8b-instant",
+    "llama-3.3-70b-versatile",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-120b",
+    "gemma2-9b-it",
+]
 
 
-def split_transcript_chunks(text: str, max_chars: int = 6000) -> List[str]:
-    """Splits long transcripts into safe chunks at sentence boundaries."""
-    clean = text.strip()
-    if len(clean) <= max_chars:
-        return [clean]
-    chunks: List[str] = []
-    start = 0
-    while start < len(clean):
-        end = min(start + max_chars, len(clean))
-        if end < len(clean):
-            period_idx = clean.rfind(". ", start + int(max_chars * 0.5), end)
-            if period_idx != -1:
-                end = period_idx + 1
-        chunks.append(clean[start:end].strip())
-        start = end
-    return [c for c in chunks if c]
-
-
-def extract_json_object(raw_response: str) -> dict:
-    """Extracts and repairs JSON from an LLM response safely."""
-    cleaned = re.sub(r"<think>.*?</think>", "", raw_response, flags=re.DOTALL).strip()
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
-    candidate = fenced.group(1) if fenced else cleaned
-
-    first_brace = candidate.find("{")
-    last_brace = candidate.rfind("}")
-    if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
-        candidate = candidate[first_brace : last_brace + 1]
-
-    try:
-        return json.loads(candidate)
-    except json.JSONDecodeError:
-        pass
-
-    # Repair unescaped control newlines inside JSON string values
-    repaired_chars: List[str] = []
-    in_string = False
-    escape_next = False
-    for ch in candidate:
-        if escape_next:
-            repaired_chars.append(ch)
-            escape_next = False
-            continue
-        if ch == "\\":
-            repaired_chars.append(ch)
-            escape_next = True
-            continue
-        if ch == '"':
-            in_string = not in_string
-            repaired_chars.append(ch)
-            continue
-        if in_string and ch == "\n":
-            repaired_chars.append("\\n")
-            continue
-        if in_string and ch == "\r":
-            continue
-        if in_string and ch == "\t":
-            repaired_chars.append("\\t")
-            continue
-        repaired_chars.append(ch)
-
-    repaired_str = "".join(repaired_chars)
-    repaired_str = re.sub(r",\s*([}\]])", r"\1", repaired_str)
-    try:
-        return json.loads(repaired_str)
-    except Exception:
-        # Regex fallback if model still produced malformed JSON
-        summary_m = re.search(r'"summary"\s*:\s*"(.*?)"\s*,', candidate, flags=re.DOTALL)
-        notes_m = re.search(r'"notes"\s*:\s*"(.*?)"\s*(?:,|\})', candidate, flags=re.DOTALL)
-        return {
-            "title": "Processed Class Lecture",
-            "course": "General Course",
-            "summary": summary_m.group(1).replace("\\n", "\n") if summary_m else cleaned[:600],
-            "notes": notes_m.group(1).replace("\\n", "\n") if notes_m else cleaned,
-            "key_takeaways": [],
-            "topics": [],
-            "assignments": [],
-        }
-
-
-# ==============================================================================
-# 4. GROQ CLOUD & LOCAL OLLAMA INFERENCE CLIENTS
-# ==============================================================================
 def get_default_groq_key() -> str:
-    """Reads GROQ_API_KEY from Streamlit Secrets or environment variables."""
     try:
-        secret_key = st.secrets.get("GROQ_API_KEY", "")
-        if secret_key:
-            return str(secret_key).strip()
+        if "GROQ_API_KEY" in st.secrets:
+            return str(st.secrets["GROQ_API_KEY"]).strip()
     except Exception:
         pass
     return os.environ.get("GROQ_API_KEY", "").strip()
 
 
-@st.cache_data(ttl=300, show_spinner=False)
 def fetch_active_groq_models(api_key: str) -> List[str]:
-    """Queries Groq /openai/v1/models so only active chat models appear in the dropdown."""
-    fallback_models = [
-        "llama-3.1-8b-instant",
-        "qwen/qwen3-32b",
-        "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b",
-    ]
     if not api_key.strip():
-        return fallback_models
-
+        return PREFERRED_GROQ_MODELS
     try:
         req = urllib.request.Request(
             "https://api.groq.com/openai/v1/models",
             headers={
                 "Authorization": f"Bearer {api_key.strip()}",
-                "User-Agent": "ClassroomAI/2.0",
+                "User-Agent": "ClassroomAI/1.0",
             },
             method="GET",
         )
         with urllib.request.urlopen(req, timeout=8) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            models = [
-                m["id"]
+            all_ids = [
+                m.get("id", "")
                 for m in data.get("data", [])
-                if isinstance(m, dict)
-                and m.get("id")
-                and not any(
-                    skip in m["id"].lower()
-                    for skip in ("whisper", "guard", "tts", "playai", "embed")
-                )
+                if m.get("id")
+                and "whisper" not in m.get("id", "").lower()
+                and "guard" not in m.get("id", "").lower()
+                and "tts" not in m.get("id", "").lower()
             ]
-            if models:
-                preferred = [
-                    "llama-3.1-8b-instant",
-                    "qwen/qwen3-32b",
-                    "openai/gpt-oss-120b",
-                ]
-                ordered = [m for m in preferred if m in models] + [
-                    m for m in sorted(models) if m not in preferred
-                ]
-                return ordered
+            if not all_ids:
+                return PREFERRED_GROQ_MODELS
+            ordered = [m for m in PREFERRED_GROQ_MODELS if m in all_ids]
+            remaining = sorted([m for m in all_ids if m not in ordered])
+            return ordered + remaining
     except Exception:
-        pass
-    return fallback_models
+        return PREFERRED_GROQ_MODELS
+
+
+def check_ollama_status(base_url: str) -> tuple:
+    try:
+        url = f"{base_url.rstrip('/')}/api/tags"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+            return True, (models if models else ["llama3.2"])
+    except Exception:
+        return False, ["llama3.2", "mistral", "qwen2.5"]
 
 
 def call_groq_chat(
     api_key: str,
     model: str,
-    prompt: str,
+    user_prompt: str,
     system_prompt: str = "",
     force_json: bool = True,
 ) -> str:
-    """Calls Groq Chat Completions with strict JSON mode & automatic fallback on 404/429."""
     if not api_key.strip():
-        raise RuntimeError("Please enter your Groq API Key in the sidebar.")
+        raise RuntimeError("Groq API Key is missing. Please enter it in the sidebar.")
 
-    active_models = fetch_active_groq_models(api_key)
-    candidates = [model] + [m for m in active_models if m != model]
+    available = fetch_active_groq_models(api_key)
+    candidates = [model] + [m for m in available if m != model]
+    last_err = None
 
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
+    messages.append({"role": "user", "content": user_prompt})
 
-    last_error = ""
     for candidate_model in candidates[:4]:
-        payload_dict: dict = {
+        payload_dict = {
             "model": candidate_model,
             "messages": messages,
-            "temperature": 0.2,
-            "max_tokens": 2200,
+            "temperature": 0.25,
+            "max_tokens": 2400,
         }
         if force_json:
             payload_dict["response_format"] = {"type": "json_object"}
@@ -693,170 +662,147 @@ def call_groq_chat(
             headers={
                 "Authorization": f"Bearer {api_key.strip()}",
                 "Content-Type": "application/json",
-                "User-Agent": "ClassroomAI/2.0",
+                "User-Agent": "ClassroomAI/1.0",
             },
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                parsed = json.loads(resp.read().decode("utf-8"))
-                return parsed["choices"][0]["message"]["content"]
-        except urllib.error.HTTPError as err:
-            err_text = err.read().decode("utf-8", errors="ignore")
-            last_error = f"Groq API error ({err.code}): {err_text}"
-            if err.code in (404, 429, 503):
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            last_err = RuntimeError(f"Groq API error ({e.code}): {err_body}")
+            if e.code in (404, 429):
                 continue
-            raise RuntimeError(last_error) from err
-        except Exception as err:
-            last_error = str(err)
+            raise last_err
+        except Exception as e:
+            last_err = e
             continue
 
-    raise RuntimeError(last_error or "All Groq models are temporarily busy.")
-
-
-def transcribe_audio_groq(api_key: str, wav_bytes: bytes, filename: str = "audio.wav") -> str:
-    """Transcribes WAV/MP3 audio via Groq Whisper (`whisper-large-v3-turbo`)."""
-    if not api_key.strip():
-        raise RuntimeError("Groq API Key is required for audio transcription.")
-
-    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
-    parts: List[bytes] = []
-
-    parts.append(f"--{boundary}\r\n".encode("utf-8"))
-    parts.append(
-        b'Content-Disposition: form-data; name="model"\r\n\r\nwhisper-large-v3-turbo\r\n'
-    )
-
-    parts.append(f"--{boundary}\r\n".encode("utf-8"))
-    parts.append(b'Content-Disposition: form-data; name="response_format"\r\n\r\njson\r\n')
-
-    parts.append(f"--{boundary}\r\n".encode("utf-8"))
-    parts.append(
-        (
-            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-            "Content-Type: audio/wav\r\n\r\n"
-        ).encode("utf-8")
-    )
-    parts.append(wav_bytes)
-    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
-
-    body = b"".join(parts)
-    req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/audio/transcriptions",
-        data=body,
-        headers={
-            "Authorization": f"Bearer {api_key.strip()}",
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "User-Agent": "ClassroomAI/2.0",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-        return data.get("text", "").strip()
-
-
-def check_ollama_status(base_url: str) -> tuple[bool, List[str]]:
-    """Checks local Ollama availability and lists installed models."""
-    try:
-        req = urllib.request.Request(f"{base_url.rstrip('/')}/api/tags", method="GET")
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            names = [m["name"] for m in data.get("models", []) if m.get("name")]
-            return True, names or ["llama3.2"]
-    except Exception:
-        return False, ["llama3.2", "mistral", "qwen2.5"]
+    raise last_err or RuntimeError("Groq Cloud request failed.")
 
 
 def call_local_ollama(
     base_url: str,
     model: str,
-    prompt: str,
+    user_prompt: str,
     system_prompt: str = "",
     force_json: bool = True,
 ) -> str:
-    """Calls local Ollama `/api/generate` endpoint."""
-    full_prompt = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
-    payload: dict = {
+    url = f"{base_url.rstrip('/')}/api/chat"
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": user_prompt})
+
+    payload_dict = {
         "model": model,
-        "prompt": full_prompt,
+        "messages": messages,
         "stream": False,
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0.25},
     }
     if force_json:
-        payload["format"] = "json"
+        payload_dict["format"] = "json"
 
     req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/api/generate",
-        data=json.dumps(payload).encode("utf-8"),
+        url,
+        data=json.dumps(payload_dict).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with urllib.request.urlopen(req, timeout=90) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-        return data.get("response", "")
+        return data.get("message", {}).get("content", "")
 
 
-def run_with_live_progress(
-    fn,
-    progress_placeholder,
-    start_pct: int,
-    end_pct: int,
-    status_label: str,
-):
-    """Runs an AI call in a worker thread while smoothly updating a live percentage progress bar."""
-    bar = progress_placeholder.progress(
-        start_pct, text=f"{status_label} ({start_pct}%)"
-    )
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(fn)
-        current_pct = float(start_pct)
-        while not future.done():
-            time.sleep(0.25)
-            remaining = max(0.0, float(end_pct - 1) - current_pct)
-            current_pct += max(0.25, remaining * 0.08)
-            pct_int = min(end_pct - 1, int(current_pct))
-            bar.progress(pct_int, text=f"{status_label} ({pct_int}%)")
-        result = future.result()
-        bar.progress(end_pct, text=f"{status_label} ({end_pct}%)")
-        return result
+def extract_json_object(raw_text: str) -> dict:
+    cleaned = raw_text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
+    try:
+        return json.loads(cleaned)
+    except Exception:
+        repaired = re.sub(r'[\x00-\x1f]+', " ", cleaned)
+        try:
+            return json.loads(repaired)
+        except Exception:
+            return {
+                "title": "Processed Class Lecture",
+                "course": "General Course",
+                "summary": raw_text[:600],
+                "notes": raw_text,
+                "key_takeaways": [],
+                "assignments": [],
+                "topics": [],
+            }
 
 
-# ==============================================================================
-# 5. BATCHED LECTURE ANALYSIS PIPELINE (LIVE PROGRESS + AUTO-BATCH MERGE)
-# ==============================================================================
+def clean_subtitle_or_transcript(raw_text: str) -> str:
+    lines = []
+    for line in raw_text.splitlines():
+        s = line.strip()
+        if not s or s.upper() == "WEBVTT" or s.isdigit():
+            continue
+        if "-->" in s:
+            continue
+        lines.append(s)
+    return re.sub(r"\s+", " ", " ".join(lines)).strip()
+
+
+def split_into_safe_batches(text: str, batch_size: int = 6000) -> List[str]:
+    clean = text.strip()
+    if len(clean) <= batch_size:
+        return [clean] if clean else []
+    batches = []
+    idx = 0
+    while idx < len(clean):
+        end = min(idx + batch_size, len(clean))
+        if end < len(clean):
+            split_pos = clean.rfind(". ", idx + int(batch_size * 0.6), end)
+            if split_pos != -1:
+                end = split_pos + 1
+        chunk = clean[idx:end].strip()
+        if chunk:
+            batches.append(chunk)
+        idx = end
+    return batches
+
+
 def process_lecture_ai(
     engine_mode: str,
     groq_api_key: str,
     groq_model: str,
     ollama_url: str,
-    ollama_model: str,
+    local_model: str,
     transcript: str,
     suggested_title: str = "",
     suggested_course: str = "",
-    progress_placeholder=None,
+    progress_callback=None,
     precomputed_digests: Optional[List[str]] = None,
     precomputed_assignments: Optional[List[dict]] = None,
     precomputed_chars: int = 0,
 ) -> LectureAnalysisSchema:
-    """
-    Processes short or long transcripts safely within Groq's free per-minute token limits
-    by merging any live rolling auto-batches with the final remaining transcript slice.
-    """
-    if progress_placeholder is None:
-        progress_placeholder = st.empty()
+    def report(pct: int, msg: str):
+        if progress_callback:
+            progress_callback(pct, msg)
 
-    def _call_llm(prompt: str, sys_msg: str = "") -> str:
-        if engine_mode == "cloud":
-            return call_groq_chat(
-                groq_api_key, groq_model, prompt, system_prompt=sys_msg, force_json=True
+    report(8, "Preparing lecture transcript & checking auto-processed batches...")
+    digests = list(precomputed_digests or [])
+    merged_assignments: List[AssignmentItem] = []
+    for a in precomputed_assignments or []:
+        merged_assignments.append(
+            AssignmentItem(
+                title=a.get("title", "Task"),
+                due_date=a.get("due_date", "Not specified"),
+                priority=a.get("priority", "medium"),
+                details=a.get("details", ""),
             )
-        return call_local_ollama(
-            ollama_url, ollama_model, prompt, system_prompt=sys_msg, force_json=True
         )
-
-    digests: List[str] = list(precomputed_digests or [])
-    collected_assignments: List[dict] = list(precomputed_assignments or [])
 
     remaining_text = (
         transcript[precomputed_chars:].strip()
@@ -864,218 +810,228 @@ def process_lecture_ai(
         else ("" if precomputed_chars >= len(transcript) and digests else transcript.strip())
     )
 
-    chunk_limit = 6000 if engine_mode == "cloud" else 12000
-    chunks = split_transcript_chunks(remaining_text, max_chars=chunk_limit) if remaining_text else []
+    batches = split_into_safe_batches(remaining_text, batch_size=6000)
+    total_steps = max(len(batches), 1)
 
-    total_steps = len(chunks) + 1
-    step_idx = 0
+    batch_sys = (
+        "You are an expert academic note-taker. Extract a concise structured JSON summary, "
+        "detailed bullet points, and any assignments/homework mentioned in this lecture segment. "
+        'Return ONLY valid JSON: {"digest": "detailed markdown notes for this segment", '
+        '"assignments": [{"title": "...", "due_date": "...", "priority": "medium", "details": "..."}]}'
+    )
 
-    for idx, chunk in enumerate(chunks, start=1):
-        step_idx += 1
-        start_p = int(((step_idx - 1) / total_steps) * 85) + 5
-        end_p = int((step_idx / total_steps) * 85) + 5
-        batch_num = len(digests) + 1
+    for b_idx, batch in enumerate(batches, start=1):
+        pct = 15 + int((b_idx / (total_steps + 1)) * 65)
+        report(pct, f"Analyzing batch {b_idx}/{total_steps} within token limits...")
+        prompt = f"Lecture Transcript Segment {b_idx}/{total_steps}:\n\n{batch}"
+        raw = (
+            call_groq_chat(groq_api_key, groq_model, prompt, system_prompt=batch_sys, force_json=True)
+            if engine_mode == "cloud"
+            else call_local_ollama(ollama_url, local_model, prompt, system_prompt=batch_sys, force_json=True)
+        )
+        parsed_b = extract_json_object(raw)
+        digests.append(parsed_b.get("digest") or parsed_b.get("notes") or batch[:1200])
+        for item in parsed_b.get("assignments", []):
+            if isinstance(item, dict) and item.get("title"):
+                merged_assignments.append(
+                    AssignmentItem(
+                        title=str(item.get("title", "Assignment")),
+                        due_date=str(item.get("due_date", "Not specified")),
+                        priority=str(item.get("priority", "medium")),
+                        details=str(item.get("details", "")),
+                    )
+                )
+        if b_idx < total_steps and engine_mode == "cloud":
+            report(min(pct + 5, 82), f"Batch {b_idx}/{total_steps} complete — pacing safely...")
+            time.sleep(1.5)
 
-        if idx > 1 and engine_mode == "cloud":
-            progress_placeholder.progress(
-                start_p,
-                text=f"⏳ Pacing batch {batch_num} to stay within free token limits ({start_p}%)...",
+    report(86, "Synthesizing unified Executive Summary, Study Notes & Key Takeaways...")
+    combined_digest = "\n\n---\n\n".join(digests)[:11000]
+    final_sys = (
+        "You are an elite university study assistant. Synthesize the lecture notes into a clean JSON object with keys: "
+        '"title" (string), "course" (string), "summary" (clear 1-2 paragraph executive summary), '
+        '"notes" (comprehensive well-structured Markdown study notes with headings and bullet points), '
+        '"key_takeaways" (list of {"concept": "...", "explanation": "..."}), '
+        '"assignments" (list of {"title": "...", "due_date": "...", "priority": "high|medium|low", "details": "..."}), '
+        '"topics" (list of 3-6 short topic tags).'
+    )
+    final_prompt = (
+        f"Suggested Title: {suggested_title or 'Auto-detect from content'}\n"
+        f"Suggested Course: {suggested_course or 'Auto-detect from content'}\n\n"
+        f"Synthesized Lecture Material:\n{combined_digest}"
+    )
+    final_raw = (
+        call_groq_chat(groq_api_key, groq_model, final_prompt, system_prompt=final_sys, force_json=True)
+        if engine_mode == "cloud"
+        else call_local_ollama(ollama_url, local_model, final_prompt, system_prompt=final_sys, force_json=True)
+    )
+    data = extract_json_object(final_raw)
+
+    takeaways = []
+    for k in data.get("key_takeaways", []):
+        if isinstance(k, dict):
+            takeaways.append(
+                KeyTakeawayItem(
+                    concept=str(k.get("concept", "Concept")),
+                    explanation=str(k.get("explanation", "")),
+                )
             )
-            time.sleep(8.0)
 
-        map_prompt = (
-            f"Analyze lecture segment {batch_num}. Extract concise study notes and any stated homework/assignments.\n"
-            "Return ONLY valid JSON:\n"
-            '{"section_summary":"2-3 sentences","section_notes":"detailed bullet points with **bold terms**",'
-            '"assignments":[{"title":"task","details":"details","due_date":null,"priority":"high|medium|low"}]}\n\n'
-            f"Transcript Segment {batch_num}:\n{chunk}"
-        )
-        raw_part = run_with_live_progress(
-            lambda p=map_prompt: _call_llm(p),
-            progress_placeholder,
-            start_p,
-            end_p,
-            f"⚡ Analyzing lecture batch {batch_num}",
-        )
-        part_data = extract_json_object(raw_part)
-        digests.append(
-            f"### Segment {batch_num}\n{part_data.get('section_summary', '')}\n{part_data.get('section_notes', '')}"
-        )
-        if isinstance(part_data.get("assignments"), list):
-            collected_assignments.extend(part_data["assignments"])
+    seen_titles = {a.title.lower().strip() for a in merged_assignments}
+    for a in data.get("assignments", []):
+        if isinstance(a, dict) and a.get("title"):
+            t_clean = str(a["title"]).strip()
+            if t_clean.lower() not in seen_titles:
+                merged_assignments.append(
+                    AssignmentItem(
+                        title=t_clean,
+                        due_date=str(a.get("due_date", "Not specified")),
+                        priority=str(a.get("priority", "medium")),
+                        details=str(a.get("details", "")),
+                    )
+                )
+                seen_titles.add(t_clean.lower())
 
-    combined_source = "\n\n".join(digests) if digests else transcript[:6000]
-    if len(combined_source) > 7500 and engine_mode == "cloud":
-        combined_source = combined_source[:7500]
-
-    reduce_prompt = (
-        "Synthesize these lecture notes into one complete, well-structured academic study record.\n"
-        f"Suggested Title: {suggested_title or 'Infer clear academic title'}\n"
-        f"Suggested Course: {suggested_course or 'Infer course name'}\n"
-        f"Already Detected Assignments: {json.dumps(collected_assignments[:12])}\n\n"
-        "Return ONLY valid JSON with this exact schema:\n"
-        "{\n"
-        '  "title": "Clear Lecture Title",\n'
-        '  "course": "Course Name",\n'
-        '  "summary": "4-6 sentence executive summary of the entire class",\n'
-        '  "key_takeaways": [{"concept": "Concept Name", "explanation": "Clear explanation"}],\n'
-        '  "notes": "Comprehensive Markdown study notes with ## headings, bullet points, and **bold key terms**",\n'
-        '  "topics": ["Topic1", "Topic2"],\n'
-        '  "assignments": [{"title": "Assignment title", "details": "Instructions", "due_date": "Deadline or null", "priority": "high|medium|low"}]\n'
-        "}\n\n"
-        f"Lecture Content:\n{combined_source}"
+    report(100, "Lecture processing complete!")
+    return LectureAnalysisSchema(
+        title=suggested_title.strip() or str(data.get("title") or "Class Lecture"),
+        course=suggested_course.strip() or str(data.get("course") or "General Course"),
+        summary=str(data.get("summary") or combined_digest[:400]),
+        notes=str(data.get("notes") or combined_digest),
+        key_takeaways=takeaways,
+        assignments=merged_assignments,
+        topics=[str(t) for t in data.get("topics", []) if t],
     )
 
-    final_raw = run_with_live_progress(
-        lambda: _call_llm(reduce_prompt),
-        progress_placeholder,
-        85,
-        100,
-        "✨ Finalizing Summary, Study Notes & Assignments",
+
+def transcribe_audio_groq(api_key: str, audio_bytes: bytes, filename: str = "chunk.wav") -> str:
+    if not api_key.strip():
+        raise RuntimeError("Groq API Key is required for Whisper audio transcription.")
+    boundary = f"----ClassroomAIBoundary{uuid.uuid4().hex}"
+    parts = [
+        f"--{boundary}\r\n".encode("utf-8"),
+        b'Content-Disposition: form-data; name="model"\r\n\r\n',
+        b"whisper-large-v3-turbo\r\n",
+        f"--{boundary}\r\n".encode("utf-8"),
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode("utf-8"),
+        b"Content-Type: audio/wav\r\n\r\n",
+        audio_bytes,
+        b"\r\n",
+        f"--{boundary}--\r\n".encode("utf-8"),
+    ]
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key.strip()}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "ClassroomAI/1.0",
+        },
+        method="POST",
     )
-    final_dict = extract_json_object(final_raw)
-
-    # Merge any assignments found during rolling batches if final synthesis missed them
-    final_assignments = final_dict.get("assignments") or []
-    if not final_assignments and collected_assignments:
-        final_dict["assignments"] = collected_assignments
-
-    return LectureAnalysisSchema.model_validate(final_dict)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+        return res.get("text", "").strip()
 
 
 # ==============================================================================
-# 6. AUDIO CAPTURE MANAGERS (WINDOWS WASAPI LOOPBACK + CLOUD WEB AUDIO ENGINE)
+# 4. WINDOWS LIVE AUDIO CAPTURE MANAGER (WASAPI LOOPBACK + MICROPHONE)
 # ==============================================================================
 def list_audio_devices(include_loopback: bool = True) -> List[str]:
-    """Lists Windows WASAPI loopback devices (for Zoom/Teams/Bluetooth) or microphones."""
     if not HAS_PYAUDIO_LOOPBACK or pyaudio is None:
         return ["Default System Audio"]
-
+    devices = []
     p = pyaudio.PyAudio()
-    devices: List[str] = []
     try:
         for idx in range(p.get_device_count()):
             dev = p.get_device_info_by_index(idx)
-            if dev.get("maxInputChannels", 0) <= 0:
-                continue
             is_loop = bool(dev.get("isLoopbackDevice", False))
             if include_loopback and is_loop:
                 devices.append(f"[{idx}] {dev['name']}")
-            elif not include_loopback and not is_loop:
+            elif not include_loopback and not is_loop and dev.get("maxInputChannels", 0) > 0:
                 devices.append(f"[{idx}] {dev['name']}")
-    except Exception:
-        pass
     finally:
         p.terminate()
-
-    return devices or ["Default Audio Device"]
+    return devices if devices else ["[0] Default Audio Device"]
 
 
 class LiveAudioCaptureManager:
-    """Captures Windows system/Bluetooth loopback or mic audio in background 6s chunks."""
-
-    def __init__(self) -> None:
+    def __init__(self):
         self.is_recording = False
         self.is_paused = False
-        self.transcript_chunks: List[str] = []
-        self.last_error: str = ""
-        self._thread: Optional[threading.Thread] = None
+        self.last_error = ""
+        self._chunks: List[str] = []
         self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
 
-    def start(self, device_label: str, groq_api_key: str) -> None:
-        if self.is_paused:
-            self.is_paused = False
-            self.is_recording = True
-            return
+    def get_transcript(self) -> str:
+        with self._lock:
+            return " ".join(self._chunks).strip()
+
+    def start(self, device_label: str, groq_api_key: str):
         if self.is_recording:
+            self.is_paused = False
             return
         self.is_recording = True
         self.is_paused = False
         self.last_error = ""
         self._thread = threading.Thread(
-            target=self._capture_loop,
-            args=(device_label, groq_api_key),
-            daemon=True,
+            target=self._capture_loop, args=(device_label, groq_api_key), daemon=True
         )
         self._thread.start()
 
-    def pause(self) -> None:
-        if self.is_recording:
-            self.is_paused = True
-            self.is_recording = False
+    def pause(self):
+        self.is_paused = True
 
-    def stop(self) -> None:
+    def stop(self):
         self.is_recording = False
         self.is_paused = False
 
-    def get_transcript(self) -> str:
-        with self._lock:
-            return " ".join(self.transcript_chunks).strip()
-
-    def _capture_loop(self, device_label: str, groq_api_key: str) -> None:
+    def _capture_loop(self, device_label: str, groq_api_key: str):
         if not HAS_PYAUDIO_LOOPBACK or pyaudio is None:
-            self.last_error = "PyAudioWPatch not installed on this machine."
+            self.last_error = "PyAudioWPatch not available on this OS."
             self.is_recording = False
             return
-
-        m = re.match(r"^\[(\d+)\]", device_label)
-        dev_idx = int(m.group(1)) if m else None
+        m = re.match(r"\[(\d+)\]", device_label)
+        dev_idx = int(m.group(1)) if m else 0
         p = pyaudio.PyAudio()
         try:
-            dev_info = (
-                p.get_device_info_by_index(dev_idx)
-                if dev_idx is not None
-                else p.get_default_wasapi_loopback()
-            )
-            rate = int(dev_info.get("defaultSampleRate", 16000))
-            channels = max(1, int(dev_info.get("maxInputChannels", 1)))
+            dev = p.get_device_info_by_index(dev_idx)
+            rate = int(dev.get("defaultSampleRate", 16000))
+            channels = max(1, min(2, int(dev.get("maxInputChannels", 1))))
             stream = p.open(
                 format=pyaudio.paInt16,
                 channels=channels,
                 rate=rate,
                 input=True,
-                input_device_index=dev_info["index"],
+                input_device_index=dev_idx,
                 frames_per_buffer=1024,
             )
-
-            while self.is_recording or self.is_paused:
+            while self.is_recording:
                 if self.is_paused:
                     time.sleep(0.2)
                     continue
                 frames = []
-                num_reads = int((rate / 1024) * 6)
-                for _ in range(num_reads):
-                    if not self.is_recording:
+                for _ in range(int(rate / 1024 * 6)):
+                    if not self.is_recording or self.is_paused:
                         break
                     frames.append(stream.read(1024, exception_on_overflow=False))
-
                 if not frames:
                     continue
-
-                raw_pcm = b"".join(frames)
-                samples = np.frombuffer(raw_pcm, dtype=np.int16)
-                if channels > 1:
-                    samples = samples.reshape(-1, channels).mean(axis=1).astype(np.int16)
-
-                rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
-                if rms < 80.0:
-                    continue
-
-                buf = io.BytesIO()
-                with wave.open(buf, "wb") as wf:
-                    wf.setnchannels(1)
+                wav_buf = io.BytesIO()
+                with wave.open(wav_buf, "wb") as wf:
+                    wf.setnchannels(channels)
                     wf.setsampwidth(2)
                     wf.setframerate(rate)
-                    wf.writeframes(samples.tobytes())
-
+                    wf.writeframes(b"".join(frames))
                 try:
-                    text = transcribe_audio_groq(groq_api_key, buf.getvalue(), "chunk.wav")
-                    if text:
+                    txt = transcribe_audio_groq(groq_api_key, wav_buf.getvalue(), "live.wav")
+                    if txt:
                         with self._lock:
-                            self.transcript_chunks.append(text)
+                            self._chunks.append(txt)
                 except Exception as err:
                     self.last_error = str(err)
-
             stream.stop_stream()
             stream.close()
         except Exception as err:
@@ -1085,241 +1041,228 @@ class LiveAudioCaptureManager:
             self.is_recording = False
 
 
-def render_invisible_browser_audio_engine(
-    rec_state: str, capture_source: str, groq_api_key: str
-) -> None:
-    """
-    Runs a persistent browser Web Audio recorder in a hidden 0x0 iframe so native
-    Streamlit Record/Pause/Stop buttons never disappear or unmount while streaming
-    5-second WAV chunks to Groq Whisper and updating the Live Class Transcript box.
-    """
-    safe_key = json.dumps(groq_api_key.strip())
-    safe_state = json.dumps(rec_state)
-    safe_source = json.dumps(capture_source)
+# ==============================================================================
+# 5. SESSION INITIALIZATION & GLOBAL BACKGROUND SERVICES (UNINTERRUPTED)
+# ==============================================================================
+if "workspace_loaded" not in st.session_state:
+    loaded = load_workspace_data()
+    st.session_state.lectures = loaded["lectures"]
+    st.session_state.assignments = loaded["assignments"]
+    st.session_state.workspace_loaded = True
 
+st.session_state.setdefault("selected_lecture_id", None)
+st.session_state.setdefault("live_transcript_draft", "")
+st.session_state.setdefault("cloud_rec_state", "stopped")
+st.session_state.setdefault("confirm_delete_id", None)
+st.session_state.setdefault("live_batch_digests", [])
+st.session_state.setdefault("live_batch_assignments", [])
+st.session_state.setdefault("live_batch_processed_chars", 0)
+st.session_state.setdefault("live_batch_running", False)
+st.session_state.setdefault("bg_job", None)
+
+if "live_recorder" not in st.session_state:
+    st.session_state.live_recorder = LiveAudioCaptureManager()
+
+sync_permanent_browser_vault()
+
+# Sync live transcript from URL query param (transferred silently by browser speech engine)
+try:
+    incoming_live_txt = st.query_params.get("live_txt", "")
+    if incoming_live_txt:
+        decoded_live = urllib.parse.unquote(incoming_live_txt)
+        if len(decoded_live.strip()) > len(st.session_state.live_transcript_draft.strip()):
+            st.session_state.live_transcript_draft = decoded_live
+        del st.query_params["live_txt"]
+except Exception:
+    pass
+
+# Sync Windows live recorder buffer globally (continues even if user switches pages!)
+if os.name == "nt" and HAS_PYAUDIO_LOOPBACK:
+    win_txt = st.session_state.live_recorder.get_transcript()
+    if win_txt and len(win_txt) > len(st.session_state.live_transcript_draft):
+        st.session_state.live_transcript_draft = win_txt
+
+
+def render_invisible_browser_audio_engine(rec_state: str, source_mode: str):
+    """
+    Runs globally outside tabs so switching to Library or Assignments NEVER interrupts
+    live browser speech/tab transcription!
+    """
     components.html(
         f"""
         <script>
         (function() {{
-            const STATE = {safe_state};
-            const SOURCE = {safe_source};
-            const API_KEY = {safe_key};
-            const pWin = window.parent;
+            const STATE = "{rec_state}";
+            const MODE = "{source_mode}";
+            const STORE_KEY = "classroom_ai_live_transcript_buffer";
+            const w = window.parent;
 
-            if (!pWin.__classroomAudioEngine) {{
-                pWin.__classroomAudioEngine = {{
-                    stream: null,
-                    ctx: null,
-                    processor: null,
-                    buffers: [],
-                    sampleRate: 16000,
-                    activeState: "stopped",
-                    sourceMode: "tab",
-                    apiKey: "",
-                    timer: null
-                }};
-            }}
-            const eng = pWin.__classroomAudioEngine;
-            eng.apiKey = API_KEY;
-
-            function syncTranscriptToParent(newText) {{
-                if (!newText) return;
-                const doc = pWin.document;
-                const areas = doc.querySelectorAll("textarea");
-                for (const ta of areas) {{
-                    const ph = (ta.getAttribute("placeholder") || "").toLowerCase();
-                    if (ph.includes("capture class audio") || ph.includes("live class")) {{
-                        const prev = ta.value || "";
-                        const combined = prev ? (prev.trim() + " " + newText.trim()) : newText.trim();
-                        const setter = Object.getOwnPropertyDescriptor(
-                            pWin.HTMLTextAreaElement.prototype, "value"
-                        ).set;
-                        setter.call(ta, combined);
-                        if (ta._valueTracker) {{
-                            ta._valueTracker.setValue("");
-                        }}
-                        ta.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                        ta.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                        break;
-                    }}
-                }}
-            }}
-
-            function encodeWav(chunks, inputRate) {{
-                let totalLen = 0;
-                for (const c of chunks) totalLen += c.length;
-                if (totalLen < inputRate * 0.5) return null;
-
-                const merged = new Float32Array(totalLen);
-                let offset = 0;
-                for (const c of chunks) {{
-                    merged.set(c, offset);
-                    offset += c.length;
-                }}
-
-                const targetRate = 16000;
-                const ratio = inputRate / targetRate;
-                const outLen = Math.floor(merged.length / ratio);
-                const downsampled = new Int16Array(outLen);
-                let sumSq = 0;
-                for (let i = 0; i < outLen; i++) {{
-                    const s = Math.max(-1, Math.min(1, merged[Math.floor(i * ratio)] || 0));
-                    downsampled[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-                    sumSq += downsampled[i] * downsampled[i];
-                }}
-                const rms = Math.sqrt(sumSq / Math.max(1, outLen));
-                if (rms < 90) return null;
-
-                const buffer = new ArrayBuffer(44 + downsampled.length * 2);
-                const view = new DataView(buffer);
-                const writeStr = (off, str) => {{
-                    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
-                }};
-                writeStr(0, "RIFF");
-                view.setUint32(4, 36 + downsampled.length * 2, true);
-                writeStr(8, "WAVE");
-                writeStr(12, "fmt ");
-                view.setUint32(16, 16, true);
-                view.setUint16(20, 1, true);
-                view.setUint16(22, 1, true);
-                view.setUint32(24, targetRate, true);
-                view.setUint32(28, targetRate * 2, true);
-                view.setUint16(32, 2, true);
-                view.setUint16(34, 16, true);
-                writeStr(36, "data");
-                view.setUint32(40, downsampled.length * 2, true);
-                for (let i = 0; i < downsampled.length; i++) {{
-                    view.setInt16(44 + i * 2, downsampled[i], true);
-                }}
-                return new Blob([buffer], {{ type: "audio/wav" }});
-            }}
-
-            async function flushAudioChunk() {{
-                if (!eng.buffers.length || !eng.apiKey) return;
-                const copy = eng.buffers.splice(0, eng.buffers.length);
-                const wavBlob = encodeWav(copy, eng.sampleRate);
-                if (!wavBlob) return;
-
+            function pushTranscriptToParent(fullText) {{
                 try {{
-                    const fd = new FormData();
-                    fd.append("file", wavBlob, "live_chunk.wav");
-                    fd.append("model", "whisper-large-v3-turbo");
-                    fd.append("response_format", "json");
-                    const resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {{
-                        method: "POST",
-                        headers: {{ "Authorization": "Bearer " + eng.apiKey }},
-                        body: fd
-                    }});
-                    if (resp.ok) {{
-                        const data = await resp.json();
-                        if (data && data.text) {{
-                            syncTranscriptToParent(data.text);
+                    w.sessionStorage.setItem(STORE_KEY, fullText);
+                    const url = new URL(w.location.href);
+                    url.searchParams.set("live_txt", encodeURIComponent(fullText));
+                    w.history.replaceState(null, "", url.toString());
+                    const textareas = w.document.querySelectorAll("textarea");
+                    for (const ta of textareas) {{
+                        if (ta.placeholder && ta.placeholder.includes("Click 'Record'")) {{
+                            const setter = Object.getOwnPropertyDescriptor(
+                                w.HTMLTextAreaElement.prototype, "value"
+                            ).set;
+                            setter.call(ta, fullText);
+                            ta.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                            break;
                         }}
                     }}
                 }} catch (e) {{}}
             }}
 
-            async function startCapture() {{
-                if (eng.stream) return;
+            if (!w.__classroomSpeechEngine) {{
+                const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+                w.__classroomSpeechEngine = {{
+                    rec: null,
+                    active: false,
+                    finalText: w.sessionStorage.getItem(STORE_KEY) || "",
+                    SpeechRec: SpeechRec
+                }};
+            }}
+            const eng = w.__classroomSpeechEngine;
+
+            if (STATE === "recording" && !eng.active && eng.SpeechRec) {{
                 try {{
-                    if (SOURCE === "tab") {{
-                        eng.stream = await pWin.navigator.mediaDevices.getDisplayMedia({{
-                            video: true,
-                            audio: true
-                        }});
-                    }} else {{
-                        eng.stream = await pWin.navigator.mediaDevices.getUserMedia({{
-                            audio: true
-                        }});
-                    }}
-                    const AudioCtx = pWin.AudioContext || pWin.webkitAudioContext;
-                    eng.ctx = new AudioCtx();
-                    eng.sampleRate = eng.ctx.sampleRate;
-                    const src = eng.ctx.createMediaStreamSource(eng.stream);
-                    eng.processor = eng.ctx.createScriptProcessor(4096, 1, 1);
-                    eng.processor.onaudioprocess = (e) => {{
-                        if (eng.activeState === "recording") {{
-                            eng.buffers.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+                    const r = new eng.SpeechRec();
+                    r.continuous = true;
+                    r.interimResults = true;
+                    r.lang = "en-US";
+                    r.onresult = function(event) {{
+                        let interim = "";
+                        for (let i = event.resultIndex; i < event.results.length; ++i) {{
+                            const piece = event.results[i][0].transcript;
+                            if (event.results[i].isFinal) {{
+                                eng.finalText = (eng.finalText + " " + piece).trim();
+                            }} else {{
+                                interim += piece;
+                            }}
+                        }}
+                        const combined = (eng.finalText + " " + interim).trim();
+                        pushTranscriptToParent(combined);
+                    }};
+                    r.onend = function() {{
+                        if (eng.active) {{
+                            try {{ r.start(); }} catch (e) {{}}
                         }}
                     }};
-                    src.connect(eng.processor);
-                    eng.processor.connect(eng.ctx.destination);
-                    eng.timer = pWin.setInterval(flushAudioChunk, 5000);
-                }} catch (err) {{
-                    console.warn("Audio capture permission notice:", err);
+                    eng.rec = r;
+                    eng.active = true;
+                    r.start();
+                }} catch (e) {{}}
+            }} else if (STATE !== "recording" && eng.active) {{
+                eng.active = false;
+                try {{ if (eng.rec) eng.rec.stop(); }} catch (e) {{}}
+                if (STATE === "stopped") {{
+                    pushTranscriptToParent(eng.finalText);
+                    eng.finalText = "";
+                    try {{ w.sessionStorage.removeItem(STORE_KEY); }} catch (e) {{}}
                 }}
-            }}
-
-            async function stopCapture() {{
-                if (eng.timer) {{
-                    pWin.clearInterval(eng.timer);
-                    eng.timer = null;
-                }}
-                await flushAudioChunk();
-                if (eng.processor) {{
-                    try {{ eng.processor.disconnect(); }} catch (e) {{}}
-                    eng.processor = null;
-                }}
-                if (eng.ctx) {{
-                    try {{ await eng.ctx.close(); }} catch (e) {{}}
-                    eng.ctx = null;
-                }}
-                if (eng.stream) {{
-                    eng.stream.getTracks().forEach(t => t.stop());
-                    eng.stream = null;
-                }}
-                eng.buffers = [];
-            }}
-
-            if (STATE === "recording") {{
-                eng.activeState = "recording";
-                startCapture();
-            }} else if (STATE === "paused") {{
-                eng.activeState = "paused";
-                flushAudioChunk();
-            }} else {{
-                eng.activeState = "stopped";
-                stopCapture();
             }}
         }})();
         </script>
         """,
         height=0,
-        width=0,
     )
 
 
-# ==============================================================================
-# 7. INITIALIZE SESSION STATE
-# ==============================================================================
-if "initialized" not in st.session_state:
-    stored = load_workspace_data()
-    st.session_state.lectures = stored["lectures"]
-    st.session_state.assignments = stored["assignments"]
-    st.session_state.selected_lecture_id = None
-    st.session_state.confirm_delete_id = None
-    st.session_state.live_transcript_draft = ""
-    st.session_state.live_recorder = LiveAudioCaptureManager()
-    st.session_state.cloud_rec_state = "stopped"
-    st.session_state.live_batch_digests = []
-    st.session_state.live_batch_assignments = []
-    st.session_state.live_batch_processed_chars = 0
-    st.session_state.live_batch_last_ts = 0.0
-    st.session_state.initialized = True
+def start_background_lecture_processing(
+    engine_mode: str,
+    groq_api_key: str,
+    groq_model: str,
+    ollama_url: str,
+    local_model: str,
+    transcript: str,
+    suggested_title: str,
+    suggested_course: str,
+    source: str,
+    precomputed_digests: Optional[List[str]] = None,
+    precomputed_assignments: Optional[List[dict]] = None,
+    precomputed_chars: int = 0,
+):
+    job = {
+        "status": "running",
+        "progress": 5,
+        "message": "Starting background lecture extraction...",
+        "error": "",
+        "result": None,
+        "title": suggested_title,
+        "course": suggested_course,
+        "source": source,
+        "transcript": transcript,
+    }
+    st.session_state.bg_job = job
 
-# Keep permanent browser vault synced on every run so notes never auto-delete
-sync_permanent_browser_vault()
+    def worker():
+        try:
+            def on_prog(pct: int, msg: str):
+                job["progress"] = pct
+                job["message"] = msg
+
+            analysis = process_lecture_ai(
+                engine_mode=engine_mode,
+                groq_api_key=groq_api_key,
+                groq_model=groq_model,
+                ollama_url=ollama_url,
+                local_model=local_model,
+                transcript=transcript,
+                suggested_title=suggested_title,
+                suggested_course=suggested_course,
+                progress_callback=on_prog,
+                precomputed_digests=precomputed_digests,
+                precomputed_assignments=precomputed_assignments,
+                precomputed_chars=precomputed_chars,
+            )
+            job["result"] = analysis
+            job["progress"] = 100
+            job["status"] = "done"
+        except Exception as err:
+            job["error"] = str(err)
+            job["status"] = "error"
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 # ==============================================================================
-# 8. SIDEBAR: HYBRID AI ENGINE & NAVIGATION
+# 6. SIDEBAR: WORKSPACE NAVIGATION (TOP) + HYBRID AI ENGINE + BACKUP
 # ==============================================================================
 with st.sidebar:
-    st.markdown("## 🎓 Classroom AI")
-    st.caption("Cloud & Offline Lecture Workspace")
+    st.markdown(
+        """
+        <div class="sidebar-brand">
+            <div class="sidebar-brand-title">🎓 Classroom AI</div>
+            <div class="sidebar-brand-sub">Smart Lecture Capture & Study Vault</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    lecture_count = len(st.session_state.lectures)
+    pending_tasks = sum(1 for a in st.session_state.assignments if not a.get("completed"))
+
+    # WORKSPACE NAVIGATION SECTION AT THE VERY TOP (ABOVE AI ENGINE)
+    st.markdown('<div class="section-label">🧭 Workspace</div>', unsafe_allow_html=True)
+    nav_choice = st.radio(
+        "Workspace",
+        options=[
+            "🏠 Capture & Upload",
+            f"📚 Library ({lecture_count})",
+            f"✅ Assignments ({pending_tasks})",
+        ],
+        label_visibility="collapsed",
+        key="main_workspace_nav",
+    )
+
     st.divider()
 
-    st.markdown("### ⚡ AI Engine")
+    # AI ENGINE SECTION BELOW WORKSPACE NAVIGATION
+    st.markdown('<div class="section-label">⚡ AI Engine</div>', unsafe_allow_html=True)
     mode_label = st.radio(
         "Processing Mode",
         options=[
@@ -1327,6 +1270,7 @@ with st.sidebar:
             "🖥️ Local Ollama (Laptop Offline)",
         ],
         index=0,
+        key="ai_engine_mode_radio",
     )
     engine_mode = "cloud" if mode_label.startswith("☁️") else "local"
 
@@ -1348,7 +1292,7 @@ with st.sidebar:
 
         if groq_api_key.strip():
             st.markdown(
-                '<div class="status-pill-ready">🟢 Groq Cloud Ready (Works 24/7 anywhere)</div>',
+                '<div class="status-pill-ready">🟢 Groq Cloud Ready (24/7 Active)</div>',
                 unsafe_allow_html=True,
             )
         else:
@@ -1370,20 +1314,6 @@ with st.sidebar:
                 '<div class="status-pill-warn">🟠 Ollama Offline (Run `ollama serve`)</div>',
                 unsafe_allow_html=True,
             )
-
-    st.divider()
-    lecture_count = len(st.session_state.lectures)
-    pending_tasks = sum(1 for a in st.session_state.assignments if not a.get("completed"))
-
-    nav_choice = st.radio(
-        "Workspace",
-        options=[
-            "🏠 Capture & Upload",
-            f"📚 Library ({lecture_count})",
-            f"✅ Assignments ({pending_tasks})",
-        ],
-        label_visibility="collapsed",
-    )
 
     st.divider()
     with st.expander("💾 Permanent Vault Backup"):
@@ -1431,7 +1361,81 @@ with st.sidebar:
 
 
 # ==============================================================================
-# 9. LECTURE DETAIL VIEW (WHEN A LECTURE IS OPENED FROM LIBRARY OR PROCESSED)
+# 7. GLOBAL BACKGROUND AUDIO ENGINE, AUTO-BATCHER & LIVE PROGRESS BANNER
+# ==============================================================================
+# Keep browser speech/tab listener running globally even when user switches tabs!
+if not (os.name == "nt" and HAS_PYAUDIO_LOOPBACK):
+    render_invisible_browser_audio_engine(
+        st.session_state.cloud_rec_state,
+        st.session_state.get("cloud_source_code", "tab"),
+    )
+
+# Automatic Live Rolling Batch Processing while recording (every ~6,000 new chars)
+unprocessed_len = len(st.session_state.live_transcript_draft) - st.session_state.live_batch_processed_chars
+if (
+    unprocessed_len >= 6000
+    and not st.session_state.live_batch_running
+    and (engine_mode == "local" or groq_api_key.strip())
+):
+    st.session_state.live_batch_running = True
+    slice_start = st.session_state.live_batch_processed_chars
+    slice_end = slice_start + 6000
+    batch_chunk = st.session_state.live_transcript_draft[slice_start:slice_end]
+    try:
+        b_sys = (
+            "Summarize this live lecture batch concisely in Markdown and extract any assignments. "
+            'Return ONLY JSON: {"digest": "...", "assignments": [{"title": "...", "due_date": "...", "priority": "medium", "details": "..."}]}'
+        )
+        raw_b = (
+            call_groq_chat(groq_api_key, groq_model, batch_chunk, system_prompt=b_sys, force_json=True)
+            if engine_mode == "cloud"
+            else call_local_ollama(ollama_url, local_model, batch_chunk, system_prompt=b_sys, force_json=True)
+        )
+        parsed_b = extract_json_object(raw_b)
+        st.session_state.live_batch_digests.append(parsed_b.get("digest", batch_chunk[:1000]))
+        for item in parsed_b.get("assignments", []):
+            if isinstance(item, dict) and item.get("title"):
+                st.session_state.live_batch_assignments.append(item)
+        st.session_state.live_batch_processed_chars = slice_end
+    except Exception:
+        pass
+    finally:
+        st.session_state.live_batch_running = False
+
+# Global Background AI Processing Progress Banner (visible across all pages!)
+bg_job = st.session_state.get("bg_job")
+if bg_job is not None:
+    if bg_job["status"] == "running":
+        with st.container(border=True):
+            st.markdown(f"**⚡ Background Lecture Processing:** {bg_job['message']} (`{bg_job['progress']}%`)")
+            st.progress(int(bg_job["progress"]))
+        time.sleep(0.8)
+        st.rerun()
+    elif bg_job["status"] == "done" and bg_job.get("result") is not None:
+        rec = add_lecture_record(
+            title=bg_job["title"],
+            course=bg_job["course"],
+            source=bg_job["source"],
+            transcript=bg_job["transcript"],
+            analysis=bg_job["result"],
+        )
+        if bg_job["source"] == "recording":
+            st.session_state.live_transcript_draft = ""
+            st.session_state.live_batch_digests = []
+            st.session_state.live_batch_assignments = []
+            st.session_state.live_batch_processed_chars = 0
+        st.session_state.bg_job = None
+        st.session_state.selected_lecture_id = rec["id"]
+        st.rerun()
+    elif bg_job["status"] == "error":
+        st.error(f"Processing failed: {bg_job['error']}")
+        if st.button("Dismiss Error"):
+            st.session_state.bg_job = None
+            st.rerun()
+
+
+# ==============================================================================
+# 8. LECTURE DETAIL VIEW (WHEN A LECTURE IS OPENED FROM LIBRARY OR PROCESSED)
 # ==============================================================================
 selected_lecture = next(
     (
@@ -1447,21 +1451,24 @@ if selected_lecture is not None:
         st.session_state.selected_lecture_id = None
         st.rerun()
 
-    st.markdown(
-        f'<div class="hero-title">{selected_lecture["title"]}</div>',
-        unsafe_allow_html=True,
-    )
-    st.caption(
-        f"📘 {selected_lecture['course']}  •  🕒 {selected_lecture['created_at']}  •  📝 {len(selected_lecture['transcript'].split()):,} words"
-    )
-
+    topics_html = ""
     if selected_lecture.get("topics"):
         badges_html = "".join(
             f'<span class="topic-badge">#{t}</span>' for t in selected_lecture["topics"]
         )
-        st.markdown(badges_html, unsafe_allow_html=True)
+        topics_html = f'<div style="margin-top:0.65rem;">{badges_html}</div>'
 
-    # One-Click Unified Word Document Export (1. Summary -> 2. Assignments -> 3. Notes & Extra Details)
+    st.markdown(
+        f"""
+        <div class="hero-card">
+            <div class="hero-title">{selected_lecture["title"]}</div>
+            <p class="hero-subtitle">📘 {selected_lecture['course']} &nbsp;•&nbsp; 🕒 {selected_lecture['created_at']} &nbsp;•&nbsp; 📝 {len(selected_lecture['transcript'].split()):,} words</p>
+            {topics_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     word_bytes, word_ext, word_mime = build_complete_word_document(
         [selected_lecture], st.session_state.assignments
     )
@@ -1590,15 +1597,33 @@ if selected_lecture is not None:
 
 
 # ==============================================================================
-# 10. MAIN WORKSPACE VIEWS (CAPTURE & UPLOAD, LIBRARY, ASSIGNMENTS)
+# 9. MAIN WORKSPACE VIEWS (CAPTURE & UPLOAD, LIBRARY, ASSIGNMENTS)
 # ==============================================================================
 elif nav_choice.startswith("🏠"):
-    st.markdown(
-        '<div class="hero-title">Capture Your Class, Keep Every Insight</div>',
-        unsafe_allow_html=True,
+    total_words = sum(
+        len(l.get("transcript", "").split()) for l in st.session_state.lectures
     )
     st.markdown(
-        '<div class="hero-subtitle">Record online class audio (Speakers, Wired Headphones & Bluetooth Earbuds), capture microphone speech, or upload transcripts.</div>',
+        f"""
+        <div class="hero-card">
+            <div class="hero-title">Capture Your Class, Keep Every Insight</div>
+            <p class="hero-subtitle">Record online class audio (Speakers, Wired Headphones & Bluetooth Earbuds), capture microphone speech, or upload transcripts.</p>
+            <div class="kpi-grid">
+                <div class="kpi-box">
+                    <div class="kpi-label">Saved Lectures</div>
+                    <div class="kpi-value">📚 {lecture_count}</div>
+                </div>
+                <div class="kpi-box">
+                    <div class="kpi-label">Pending Tasks</div>
+                    <div class="kpi-value">✅ {pending_tasks}</div>
+                </div>
+                <div class="kpi-box">
+                    <div class="kpi-label">Words Captured</div>
+                    <div class="kpi-value">📝 {total_words:,}</div>
+                </div>
+            </div>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
 
@@ -1624,7 +1649,6 @@ elif nav_choice.startswith("🏠"):
                 key="rec_course_name",
             )
 
-        # Audio Source Selection
         if is_windows:
             src_choice = st.radio(
                 "Audio Capture Source",
@@ -1648,9 +1672,10 @@ elif nav_choice.startswith("🏠"):
                 horizontal=True,
                 key="cloud_audio_source",
             )
-            cloud_source_code = "tab" if cloud_src_choice.startswith("🔊") else "mic"
+            st.session_state.cloud_source_code = (
+                "tab" if cloud_src_choice.startswith("🔊") else "mic"
+            )
 
-        # Status Indicator Banner
         active_now = (
             recorder.is_recording
             if is_windows
@@ -1664,7 +1689,7 @@ elif nav_choice.startswith("🏠"):
 
         if active_now:
             st.markdown(
-                '<div class="rec-banner-active">🔴 <strong>LIVE RECORDING IN PROGRESS</strong> — Listening & transcribing in real time...</div>',
+                '<div class="rec-banner-active">🔴 <strong>LIVE RECORDING IN PROGRESS</strong> — Listening & transcribing continuously (even while browsing Library)...</div>',
                 unsafe_allow_html=True,
             )
         elif paused_now:
@@ -1678,7 +1703,6 @@ elif nav_choice.startswith("🏠"):
                 unsafe_allow_html=True,
             )
 
-        # Permanent Native Action Buttons (Record, Pause, Stop, Process Lecture)
         btn_col1, btn_col2, btn_col3, btn_col4 = st.columns(4)
         trigger_process_from_top = False
 
@@ -1741,74 +1765,8 @@ elif nav_choice.startswith("🏠"):
                     st.session_state.cloud_rec_state = "stopped"
                 trigger_process_from_top = True
 
-        # Run invisible persistent browser Web Audio engine in Online/Cloud mode
-        if not is_windows:
-            render_invisible_browser_audio_engine(
-                rec_state=st.session_state.cloud_rec_state,
-                capture_source=cloud_source_code,
-                groq_api_key=groq_api_key,
-            )
-
         if recorder.last_error:
             st.warning(f"Audio notice: {recorder.last_error}")
-
-        # Pull latest live Windows transcript if recording
-        if is_windows and recorder.is_recording:
-            live_now = recorder.get_transcript()
-            if live_now:
-                st.session_state.live_transcript_draft = live_now
-
-        # ----------------------------------------------------------------------
-        # AUTOMATIC LIVE ROLLING BATCH PROCESSOR
-        # Whenever 6,000+ new characters accumulate during live recording, process
-        # that batch automatically in the background without user intervention!
-        # ----------------------------------------------------------------------
-        current_draft = st.session_state.live_transcript_draft
-        unprocessed_len = len(current_draft) - st.session_state.live_batch_processed_chars
-        batch_threshold = 6000 if engine_mode == "cloud" else 12000
-
-        if (
-            active_now
-            and unprocessed_len >= batch_threshold
-            and (time.time() - st.session_state.live_batch_last_ts) >= 14.0
-            and (engine_mode != "cloud" or groq_api_key.strip())
-        ):
-            slice_end = st.session_state.live_batch_processed_chars + batch_threshold
-            snap_dot = current_draft.rfind(
-                ". ", st.session_state.live_batch_processed_chars, slice_end
-            )
-            if snap_dot > st.session_state.live_batch_processed_chars + 2000:
-                slice_end = snap_dot + 1
-            batch_slice = current_draft[
-                st.session_state.live_batch_processed_chars : slice_end
-            ].strip()
-            if batch_slice:
-                part_num = len(st.session_state.live_batch_digests) + 1
-                try:
-                    map_prompt = (
-                        f"Extract concise notes and any stated assignments from live lecture Batch {part_num}.\n"
-                        "Return ONLY valid JSON:\n"
-                        '{"section_summary":"2-3 sentences","section_notes":"concise bullet points with **bold terms**",'
-                        '"assignments":[{"title":"task","details":"details","due_date":null,"priority":"high|medium|low"}]}\n\n'
-                        f"Transcript Batch {part_num}:\n{batch_slice}"
-                    )
-                    part_raw = (
-                        call_groq_chat(groq_api_key, groq_model, map_prompt)
-                        if engine_mode == "cloud"
-                        else call_local_ollama(ollama_url, local_model, map_prompt)
-                    )
-                    part_json = extract_json_object(part_raw)
-                    st.session_state.live_batch_digests.append(
-                        f"### Part {part_num}\n{part_json.get('section_summary', '')}\n{part_json.get('section_notes', '')}"
-                    )
-                    if isinstance(part_json.get("assignments"), list):
-                        st.session_state.live_batch_assignments.extend(
-                            part_json["assignments"]
-                        )
-                    st.session_state.live_batch_processed_chars = slice_end
-                    st.session_state.live_batch_last_ts = time.time()
-                except Exception:
-                    st.session_state.live_batch_last_ts = time.time()
 
         if st.session_state.live_batch_digests:
             st.info(
@@ -1816,7 +1774,6 @@ elif nav_choice.startswith("🏠"):
                 f"(`{st.session_state.live_batch_processed_chars:,}` chars) already summarized automatically while recording!"
             )
 
-        # Live Transcript Box
         st.session_state.live_transcript_draft = st.text_area(
             "Live Class Transcript (Updates automatically while listening)",
             value=st.session_state.live_transcript_draft,
@@ -1824,7 +1781,6 @@ elif nav_choice.startswith("🏠"):
             placeholder="Click 'Record' to capture class audio, then 'Stop' and 'Process Lecture'...",
         )
 
-        # Optional Audio File Upload Expander
         with st.expander("📁 Upload Recorded Class Audio File (.wav, .mp3, .m4a, .ogg)"):
             audio_upload = st.file_uploader(
                 "Upload audio recording",
@@ -1847,8 +1803,6 @@ elif nav_choice.startswith("🏠"):
                         except Exception as err:
                             st.error(f"Transcription error: {err}")
 
-        # Bottom Save / Process Row + Live Progress Bar Container
-        live_progress_box = st.empty()
         save_col1, save_col2 = st.columns(2)
 
         with save_col1:
@@ -1893,46 +1847,22 @@ elif nav_choice.startswith("🏠"):
             if not draft_text:
                 st.warning("Transcript is empty. Record or paste lecture text first.")
             else:
-                try:
-                    analysis = process_lecture_ai(
-                        engine_mode=engine_mode,
-                        groq_api_key=groq_api_key,
-                        groq_model=groq_model,
-                        ollama_url=ollama_url,
-                        ollama_model=local_model,
-                        transcript=draft_text,
-                        suggested_title=rec_title,
-                        suggested_course=rec_course,
-                        progress_placeholder=live_progress_box,
-                        precomputed_digests=st.session_state.live_batch_digests,
-                        precomputed_assignments=st.session_state.live_batch_assignments,
-                        precomputed_chars=st.session_state.live_batch_processed_chars,
-                    )
-                    rec = add_lecture_record(
-                        title=rec_title,
-                        course=rec_course,
-                        source="recording",
-                        transcript=draft_text,
-                        analysis=analysis,
-                    )
-                    recorder.transcript_chunks = []
-                    st.session_state.live_transcript_draft = ""
-                    st.session_state.live_batch_digests = []
-                    st.session_state.live_batch_assignments = []
-                    st.session_state.live_batch_processed_chars = 0
-                    st.session_state.selected_lecture_id = rec["id"]
-                    st.rerun()
-                except Exception as err:
-                    st.error(f"Processing failed: {err}")
+                start_background_lecture_processing(
+                    engine_mode=engine_mode,
+                    groq_api_key=groq_api_key,
+                    groq_model=groq_model,
+                    ollama_url=ollama_url,
+                    local_model=local_model,
+                    transcript=draft_text,
+                    suggested_title=rec_title,
+                    suggested_course=rec_course,
+                    source="recording",
+                    precomputed_digests=st.session_state.live_batch_digests,
+                    precomputed_assignments=st.session_state.live_batch_assignments,
+                    precomputed_chars=st.session_state.live_batch_processed_chars,
+                )
+                st.rerun()
 
-        # Auto-refresh every 3 seconds while actively listening so live words stream smoothly
-        if active_now:
-            time.sleep(3.0)
-            st.rerun()
-
-    # --------------------------------------------------------------------------
-    # TAB 2: PASTE TRANSCRIPT OR UPLOAD .TXT / .VTT / .SRT FILE
-    # --------------------------------------------------------------------------
     with mode_tab2:
         p_col1, p_col2 = st.columns(2)
         with p_col1:
@@ -1964,7 +1894,6 @@ elif nav_choice.startswith("🏠"):
             placeholder="Paste your Zoom/Meet transcript or lecture notes here...",
         )
 
-        paste_progress_box = st.empty()
         if st.button(
             "✨ Process Lecture & Extract Notes",
             type="primary",
@@ -1972,38 +1901,34 @@ elif nav_choice.startswith("🏠"):
             disabled=not pasted_transcript.strip(),
             key="paste_process_lecture_btn",
         ):
-            try:
-                clean_txt = clean_subtitle_or_transcript(pasted_transcript)
-                analysis = process_lecture_ai(
-                    engine_mode=engine_mode,
-                    groq_api_key=groq_api_key,
-                    groq_model=groq_model,
-                    ollama_url=ollama_url,
-                    ollama_model=local_model,
-                    transcript=clean_txt,
-                    suggested_title=paste_title,
-                    suggested_course=paste_course,
-                    progress_placeholder=paste_progress_box,
-                )
-                rec = add_lecture_record(
-                    title=paste_title,
-                    course=paste_course,
-                    source="upload",
-                    transcript=clean_txt,
-                    analysis=analysis,
-                )
-                st.session_state.selected_lecture_id = rec["id"]
-                st.rerun()
-            except Exception as err:
-                st.error(f"Processing failed: {err}")
+            clean_txt = clean_subtitle_or_transcript(pasted_transcript)
+            start_background_lecture_processing(
+                engine_mode=engine_mode,
+                groq_api_key=groq_api_key,
+                groq_model=groq_model,
+                ollama_url=ollama_url,
+                local_model=local_model,
+                transcript=clean_txt,
+                suggested_title=paste_title,
+                suggested_course=paste_course,
+                source="upload",
+            )
+            st.rerun()
 
 
 # ==============================================================================
-# 11. LIBRARY VIEW
+# 10. LIBRARY VIEW (SEPARATE LECTURE EXPORTS + COMBINED STUDY BOOK)
 # ==============================================================================
 elif nav_choice.startswith("📚"):
-    st.markdown('<div class="hero-title">📚 Lecture Library</div>', unsafe_allow_html=True)
-    st.caption("All captured lectures, structured study notes, and Q&A sessions.")
+    st.markdown(
+        f"""
+        <div class="hero-card">
+            <div class="hero-title">📚 Lecture Library</div>
+            <p class="hero-subtitle">All {lecture_count} permanently saved lectures — export each lecture separately or combine into one complete study book.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     if not st.session_state.lectures:
         st.info("No lectures saved yet. Go to **Capture & Upload** to record or paste your first class!")
@@ -2012,7 +1937,7 @@ elif nav_choice.startswith("📚"):
             st.session_state.lectures, st.session_state.assignments
         )
         st.download_button(
-            f"📄 Export ALL Lectures into One Word Document (.{all_word_ext}) — Summary + Assignments + Notes",
+            f"📚 Export ALL Lectures Combined (.{all_word_ext}) — Summary + Assignments + Notes",
             data=all_word_bytes,
             file_name=f"Classroom_AI_All_Lectures.{all_word_ext}",
             mime=all_word_mime,
@@ -2022,23 +1947,41 @@ elif nav_choice.startswith("📚"):
         )
         st.divider()
 
-        search_q = st.text_input("Search lectures by title, course, or topic", placeholder="Search...")
-        for lec in st.session_state.lectures:
+        search_q = st.text_input("🔍 Search lectures by title, course, or topic", placeholder="Type a keyword to filter...")
+        for lec_idx, lec in enumerate(st.session_state.lectures, start=1):
             haystack = f"{lec['title']} {lec['course']} {' '.join(lec.get('topics', []))}".lower()
             if search_q.strip() and search_q.lower() not in haystack:
                 continue
 
             with st.container(border=True):
-                c1, c2 = st.columns([4, 1])
+                c1, c2 = st.columns([3.6, 1.4])
                 with c1:
-                    st.subheader(lec["title"])
-                    st.caption(f"📘 {lec['course']}  •  🕒 {lec['created_at']}")
-                    st.write(lec.get("summary", "")[:220] + "...")
+                    st.subheader(f"{lec_idx}. {lec['title']}")
+                    st.caption(f"📘 {lec['course']}  •  🕒 {lec['created_at']}  •  📝 {len(lec.get('transcript', '').split()):,} words")
+                    st.write(lec.get("summary", "")[:240] + ("..." if len(lec.get("summary", "")) > 240 else ""))
+                    if lec.get("topics"):
+                        st.markdown(
+                            "".join(f'<span class="topic-badge">#{t}</span>' for t in lec["topics"][:5]),
+                            unsafe_allow_html=True,
+                        )
                 with c2:
-                    if st.button("Open Notes →", key=f"open_{lec['id']}", use_container_width=True):
+                    if st.button("📖 Open Notes →", key=f"open_{lec['id']}", type="primary", use_container_width=True):
                         st.session_state.confirm_delete_id = None
                         st.session_state.selected_lecture_id = lec["id"]
                         st.rerun()
+
+                    lec_word_bytes, lec_word_ext, lec_word_mime = build_complete_word_document(
+                        [lec], st.session_state.assignments
+                    )
+                    lec_safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", lec["title"]).strip("_") or f"Lecture_{lec_idx}"
+                    st.download_button(
+                        f"📄 Export Lecture {lec_idx} (.{lec_word_ext})",
+                        data=lec_word_bytes,
+                        file_name=f"Lecture_{lec_idx}_{lec_safe_name}.{lec_word_ext}",
+                        mime=lec_word_mime,
+                        use_container_width=True,
+                        key=f"lib_export_single_{lec['id']}",
+                    )
 
                     if st.session_state.get("confirm_delete_id") == lec["id"]:
                         st.warning("Delete permanently?")
@@ -2065,14 +2008,19 @@ elif nav_choice.startswith("📚"):
 
 
 # ==============================================================================
-# 12. ASSIGNMENTS & DEADLINES VIEW
+# 11. ASSIGNMENTS & DEADLINES VIEW
 # ==============================================================================
 elif nav_choice.startswith("✅"):
+    completed_count = sum(1 for a in st.session_state.assignments if a.get("completed"))
     st.markdown(
-        '<div class="hero-title">✅ Extracted Assignments & Deadlines</div>',
+        f"""
+        <div class="hero-card">
+            <div class="hero-title">✅ Assignments & Deadlines</div>
+            <p class="hero-subtitle">{pending_tasks} pending task(s) &nbsp;•&nbsp; {completed_count} completed — detected automatically from your classes.</p>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
-    st.caption("Actionable homework, labs, and exam dates detected automatically from your classes.")
 
     if not st.session_state.assignments:
         st.info("No assignments extracted yet. Process a lecture to detect tasks automatically.")
