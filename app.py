@@ -1086,7 +1086,8 @@ if os.name == "nt" and HAS_PYAUDIO_LOOPBACK:
 def render_invisible_browser_audio_engine(rec_state: str, source_mode: str):
     """
     Runs globally outside tabs so switching to Library or Assignments NEVER interrupts
-    live browser speech/tab transcription!
+    live browser speech/tab transcription, and updates Streamlit's React textarea + URL
+    state immediately as every word is spoken!
     """
     components.html(
         f"""
@@ -1103,14 +1104,24 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str):
                     const url = new URL(w.location.href);
                     url.searchParams.set("live_txt", encodeURIComponent(fullText));
                     w.history.replaceState(null, "", url.toString());
+
                     const textareas = w.document.querySelectorAll("textarea");
                     for (const ta of textareas) {{
-                        if (ta.placeholder && ta.placeholder.includes("Click 'Record'")) {{
+                        const aria = (ta.getAttribute("aria-label") || "").toLowerCase();
+                        const ph = (ta.placeholder || "").toLowerCase();
+                        if (aria.includes("live class transcript") || ph.includes("click 'record'")) {{
+                            const lastVal = ta.value;
                             const setter = Object.getOwnPropertyDescriptor(
                                 w.HTMLTextAreaElement.prototype, "value"
                             ).set;
                             setter.call(ta, fullText);
+                            const tracker = ta._valueTracker;
+                            if (tracker) {{
+                                tracker.setValue(lastVal);
+                            }}
                             ta.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                            ta.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                            ta.scrollTop = ta.scrollHeight;
                             break;
                         }}
                     }}
@@ -1128,34 +1139,46 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str):
             }}
             const eng = w.__classroomSpeechEngine;
 
-            if (STATE === "recording" && !eng.active && eng.SpeechRec) {{
-                try {{
-                    const r = new eng.SpeechRec();
-                    r.continuous = true;
-                    r.interimResults = true;
-                    r.lang = "en-US";
-                    r.onresult = function(event) {{
-                        let interim = "";
-                        for (let i = event.resultIndex; i < event.results.length; ++i) {{
-                            const piece = event.results[i][0].transcript;
-                            if (event.results[i].isFinal) {{
-                                eng.finalText = (eng.finalText + " " + piece).trim();
-                            }} else {{
-                                interim += piece;
+            if (STATE === "recording") {{
+                if (eng.finalText) {{
+                    pushTranscriptToParent(eng.finalText);
+                }}
+                if (!eng.active && eng.SpeechRec) {{
+                    try {{
+                        const r = new eng.SpeechRec();
+                        r.continuous = true;
+                        r.interimResults = true;
+                        r.lang = "en-US";
+                        r.onresult = function(event) {{
+                            let interim = "";
+                            for (let i = event.resultIndex; i < event.results.length; ++i) {{
+                                const piece = event.results[i][0].transcript;
+                                if (event.results[i].isFinal) {{
+                                    eng.finalText = (eng.finalText + " " + piece).trim();
+                                }} else {{
+                                    interim += piece;
+                                }}
                             }}
-                        }}
-                        const combined = (eng.finalText + " " + interim).trim();
-                        pushTranscriptToParent(combined);
-                    }};
-                    r.onend = function() {{
-                        if (eng.active) {{
-                            try {{ r.start(); }} catch (e) {{}}
-                        }}
-                    }};
-                    eng.rec = r;
-                    eng.active = true;
-                    r.start();
-                }} catch (e) {{}}
+                            const combined = (eng.finalText + " " + interim).trim();
+                            pushTranscriptToParent(combined);
+                        }};
+                        r.onerror = function(ev) {{
+                            if (ev && ev.error === "not-allowed") {{
+                                pushTranscriptToParent(
+                                    (eng.finalText + " [Microphone permission blocked — please allow mic in browser address bar]").trim()
+                                );
+                            }}
+                        }};
+                        r.onend = function() {{
+                            if (eng.active) {{
+                                try {{ r.start(); }} catch (e) {{}}
+                            }}
+                        }};
+                        eng.rec = r;
+                        eng.active = true;
+                        r.start();
+                    }} catch (e) {{}}
+                }}
             }} else if (STATE !== "recording" && eng.active) {{
                 eng.active = false;
                 try {{ if (eng.rec) eng.rec.stop(); }} catch (e) {{}}
@@ -1781,25 +1804,10 @@ elif nav_choice.startswith("🏠"):
             placeholder="Click 'Record' to capture class audio, then 'Stop' and 'Process Lecture'...",
         )
 
-        with st.expander("📁 Upload Recorded Class Audio File (.wav, .mp3, .m4a, .ogg)"):
-            audio_upload = st.file_uploader(
-                "Upload audio recording",
-                type=["wav", "mp3", "m4a", "ogg", "webm"],
-                label_visibility="collapsed",
-            )
-            if audio_upload is not None:
-                if st.button("🎙️ Transcribe Uploaded Audio", use_container_width=True):
-                    with st.spinner("Transcribing audio via Groq Whisper..."):
-                        try:
-                            transcribed = transcribe_audio_groq(
-                                groq_api_key, audio_upload.getvalue(), audio_upload.name
-                            )
-                            if transcribed:
-                                prev = st.session_state.live_transcript_draft.strip()
-                                st.session_state.live_transcript_draft = (
-                                    f"{prev} {transcribed}".strip() if prev else transcribed
-                                )
-                                st.rerun()
+        # Keep live transcript synced to Python session_state every 2.5s while recording
+        if active_now:
+            time.sleep(2.5)
+            st.rerun()
                         except Exception as err:
                             st.error(f"Transcription error: {err}")
 
