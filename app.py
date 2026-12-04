@@ -1808,8 +1808,6 @@ elif nav_choice.startswith("🏠"):
         if active_now:
             time.sleep(2.5)
             st.rerun()
-                        except Exception as err:
-                            st.error(f"Transcription error: {err}")
 
         save_col1, save_col2 = st.columns(2)
 
