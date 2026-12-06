@@ -1452,9 +1452,9 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                 flushChunkToWhisper();
             }} else if (STATE === "stopped") {{
                 stopCapture(true);
-    components.html(
-        f"""
-        ...
+            }}
+        }})();
+        </script>
         """,
         height=210,
     )
