@@ -1058,6 +1058,12 @@ st.session_state.setdefault("live_batch_digests", [])
 st.session_state.setdefault("live_batch_assignments", [])
 st.session_state.setdefault("live_batch_processed_chars", 0)
 st.session_state.setdefault("live_batch_running", False)
+if "live_recorder" not in st.session_state:
+    st.session_state.live_recorder = LiveAudioCaptureManager()
+
+# Sync permanent vault from browser localStorage if container restarted
+sync_permanent_browser_vault()
+
 # Sync live transcript delta from URL query param (transferred silently by browser audio engine)
 try:
     incoming_delta = st.query_params.get("live_delta", "")
@@ -1092,6 +1098,35 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
     safe_key_js = json.dumps(api_key.strip())
     components.html(
         f"""
+        <div id="live-monitor-box" style="
+            font-family: 'Inter', -apple-system, sans-serif;
+            border: 1px solid rgba(99, 102, 241, 0.35);
+            border-radius: 14px;
+            padding: 12px 14px;
+            background: rgba(99, 102, 241, 0.06);
+            color: inherit;
+        ">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <span id="live-status-badge" style="font-size:12px; font-weight:700; color:#6366f1;">
+                    ⚪ Audio Engine Standby
+                </span>
+                <span id="live-batch-counter" style="font-size:11px; opacity:0.8; font-weight:600;">
+                    Batches: 0 | Words: 0
+                </span>
+            </div>
+            <div id="live-stream-feed" style="
+                max-height: 150px;
+                overflow-y: auto;
+                font-size: 13.5px;
+                line-height: 1.55;
+                padding: 10px 12px;
+                border-radius: 10px;
+                background: rgba(15, 23, 42, 0.04);
+                border: 1px solid rgba(128, 128, 128, 0.22);
+                white-space: pre-wrap;
+                word-break: break-word;
+            ">Waiting for live audio... Every transcribed batch will appear here immediately.</div>
+        </div>
         <script>
         (function() {{
             const STATE = "{rec_state}";
@@ -1099,12 +1134,26 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
             const API_KEY = {safe_key_js};
             const STORE_KEY = "classroom_ai_live_transcript_buffer";
             const w = window.parent;
+            const statusEl = document.getElementById("live-status-badge");
+            const counterEl = document.getElementById("live-batch-counter");
+            const feedEl = document.getElementById("live-stream-feed");
+
+            function updateMonitorUI(statusText, fullText, batchNum, queueLen) {{
+                if (statusEl && statusText) statusEl.textContent = statusText;
+                const words = fullText.trim() ? fullText.trim().split(/\\s+/).length : 0;
+                if (counterEl) {{
+                    counterEl.textContent = "Batches: " + batchNum + (queueLen > 0 ? " (Queued: " + queueLen + ")" : "") + " | Words: " + words;
+                }}
+                if (feedEl && fullText.trim()) {{
+                    feedEl.textContent = fullText;
+                    feedEl.scrollTop = feedEl.scrollHeight;
+                }}
+            }}
 
             function pushTranscriptToParent(fullText, newDelta, seqId) {{
                 try {{
                     w.sessionStorage.setItem(STORE_KEY, fullText);
                     if (newDelta && seqId) {{
-                        // Send only the small delta in URL so long 2-hour transcripts never hit URL length limits!
                         const safeDelta = newDelta.slice(0, 1400);
                         const url = new URL(w.location.href);
                         url.searchParams.set("live_delta", encodeURIComponent(safeDelta));
@@ -1179,7 +1228,8 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                     pendingBlobs: [],
                     inFlight: false,
                     backoffUntil: 0,
-                    seqCounter: 1,
+                    seqCounter: 0,
+                    statusLabel: "⚪ Audio Engine Standby",
                     sampleRate: 48000,
                     timer: null,
                     finalText: w.sessionStorage.getItem(STORE_KEY) || "",
@@ -1187,6 +1237,16 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                 }};
             }}
             const eng = w.__classroomAudioEngine;
+            updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
+
+            // Re-sync DOM textarea every 1.2s so Streamlit reruns never wipe live text
+            setInterval(() => {{
+                const latest = w.sessionStorage.getItem(STORE_KEY) || eng.finalText || "";
+                if (latest) {{
+                    updateMonitorUI(eng.statusLabel, latest, eng.seqCounter, eng.pendingBlobs.length);
+                    pushTranscriptToParent(latest, "", 0);
+                }}
+            }}, 1200);
 
             async function transcribeBlobWithFallback(wavBlob) {{
                 const models = ["whisper-large-v3-turbo", "whisper-large-v3"];
@@ -1229,17 +1289,22 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                 try {{
                     while (eng.pendingBlobs.length > 0 && Date.now() >= eng.backoffUntil) {{
                         const blob = eng.pendingBlobs[0];
+                        eng.statusLabel = "⏳ Transcribing live batch #" + (eng.seqCounter + 1) + "...";
+                        updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
                         const res = await transcribeBlobWithFallback(blob);
                         if (res.ok) {{
                             eng.pendingBlobs.shift();
+                            eng.seqCounter += 1;
                             if (res.text) {{
                                 eng.finalText = (eng.finalText + " " + res.text).trim();
-                                eng.seqCounter += 1;
                                 pushTranscriptToParent(eng.finalText, res.text, eng.seqCounter);
                             }}
+                            eng.statusLabel = eng.active ? "🔴 Listening & streaming batch #" + (eng.seqCounter + 1) + "..." : "✅ Batch #" + eng.seqCounter + " transcribed";
+                            updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
                         }} else {{
-                            // Keep blob in queue and wait safely so zero spoken words are lost!
                             eng.backoffUntil = Date.now() + (res.retryAfter * 1000);
+                            eng.statusLabel = "⏸️ Rate limit pause (" + res.retryAfter + "s) — batch safely queued...";
+                            updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
                             break;
                         }}
                     }}
@@ -1339,8 +1404,11 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                     src.connect(proc);
                     proc.connect(ctx.destination);
 
-                    // 14-second smart audio batches: stays well inside Groq Free Tier limits!
-                    eng.timer = setInterval(flushChunkToWhisper, 14000);
+                    eng.statusLabel = "🔴 Live Capturing — Batch #1 streaming (updates every 10s)...";
+                    updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
+
+                    // 10-second smart audio batches: fast live updates + safe inside Groq Free Tier limits!
+                    eng.timer = setInterval(flushChunkToWhisper, 10000);
                 }} catch (err) {{
                     pushTranscriptToParent(
                         (eng.finalText + " [Audio capture permission cancelled or blocked — click Record and allow audio]").trim(),
@@ -1384,11 +1452,11 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                 flushChunkToWhisper();
             }} else if (STATE === "stopped") {{
                 stopCapture(true);
-            }}
-        }})();
-        </script>
+    components.html(
+        f"""
+        ...
         """,
-        height=0,
+        height=210,
     )
 
 
@@ -2001,11 +2069,6 @@ elif nav_choice.startswith("🏠"):
             height=220,
             placeholder="Click 'Record' to capture class audio, then 'Stop' and 'Process Lecture'...",
         )
-
-        # Keep live transcript synced to Python session_state every 2.5s while recording
-        if active_now:
-            time.sleep(2.5)
-            st.rerun()
 
         save_col1, save_col2 = st.columns(2)
 
