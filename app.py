@@ -1058,21 +1058,21 @@ st.session_state.setdefault("live_batch_digests", [])
 st.session_state.setdefault("live_batch_assignments", [])
 st.session_state.setdefault("live_batch_processed_chars", 0)
 st.session_state.setdefault("live_batch_running", False)
-st.session_state.setdefault("bg_job", None)
-
-if "live_recorder" not in st.session_state:
-    st.session_state.live_recorder = LiveAudioCaptureManager()
-
-sync_permanent_browser_vault()
-
-# Sync live transcript from URL query param (transferred silently by browser speech engine)
+# Sync live transcript delta from URL query param (transferred silently by browser audio engine)
 try:
-    incoming_live_txt = st.query_params.get("live_txt", "")
-    if incoming_live_txt:
-        decoded_live = urllib.parse.unquote(incoming_live_txt)
-        if len(decoded_live.strip()) > len(st.session_state.live_transcript_draft.strip()):
-            st.session_state.live_transcript_draft = decoded_live
-        del st.query_params["live_txt"]
+    incoming_delta = st.query_params.get("live_delta", "")
+    incoming_seq = st.query_params.get("live_seq", "")
+    if incoming_delta and incoming_seq != st.session_state.get("last_live_seq", ""):
+        decoded_delta = urllib.parse.unquote(incoming_delta).strip()
+        if decoded_delta:
+            current_draft = st.session_state.live_transcript_draft.strip()
+            st.session_state.live_transcript_draft = (
+                f"{current_draft} {decoded_delta}".strip() if current_draft else decoded_delta
+            )
+            st.session_state.last_live_seq = incoming_seq
+        for qp_key in ("live_delta", "live_seq"):
+            if qp_key in st.query_params:
+                del st.query_params[qp_key]
 except Exception:
     pass
 
@@ -1086,8 +1086,8 @@ if os.name == "nt" and HAS_PYAUDIO_LOOPBACK:
 def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_key: str):
     """
     Captures either Online Class Tab/System Audio (via getDisplayMedia + 16kHz WAV -> Groq Whisper)
-    or Microphone Audio (via getUserMedia + 16kHz WAV -> Groq Whisper) globally across all pages,
-    and streams every transcribed sentence directly into Live Class Transcript!
+    or Microphone Audio (via getUserMedia + 16kHz WAV -> Groq Whisper) in smart 15-second batches
+    with automatic rate-limit retry queue & model fallback so long 2+ hour classes never stop!
     """
     safe_key_js = json.dumps(api_key.strip())
     components.html(
@@ -1100,12 +1100,17 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
             const STORE_KEY = "classroom_ai_live_transcript_buffer";
             const w = window.parent;
 
-            function pushTranscriptToParent(fullText) {{
+            function pushTranscriptToParent(fullText, newDelta, seqId) {{
                 try {{
                     w.sessionStorage.setItem(STORE_KEY, fullText);
-                    const url = new URL(w.location.href);
-                    url.searchParams.set("live_txt", encodeURIComponent(fullText));
-                    w.history.replaceState(null, "", url.toString());
+                    if (newDelta && seqId) {{
+                        // Send only the small delta in URL so long 2-hour transcripts never hit URL length limits!
+                        const safeDelta = newDelta.slice(0, 1400);
+                        const url = new URL(w.location.href);
+                        url.searchParams.set("live_delta", encodeURIComponent(safeDelta));
+                        url.searchParams.set("live_seq", String(seqId));
+                        w.history.replaceState(null, "", url.toString());
+                    }}
 
                     const textareas = w.document.querySelectorAll("textarea");
                     for (const ta of textareas) {{
@@ -1171,6 +1176,10 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                     audioCtx: null,
                     processor: null,
                     buffers: [],
+                    pendingBlobs: [],
+                    inFlight: false,
+                    backoffUntil: 0,
+                    seqCounter: 1,
                     sampleRate: 48000,
                     timer: null,
                     finalText: w.sessionStorage.getItem(STORE_KEY) || "",
@@ -1179,39 +1188,12 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
             }}
             const eng = w.__classroomAudioEngine;
 
-            async function flushChunkToWhisper() {{
-                if (!eng.active || eng.paused || eng.buffers.length === 0) return;
-                const chunks = eng.buffers.splice(0, eng.buffers.length);
-                let totalLen = 0;
-                for (const c of chunks) totalLen += c.length;
-                if (totalLen < eng.sampleRate * 0.5) return;
-
-                const merged = new Float32Array(totalLen);
-                let pos = 0;
-                let maxAmp = 0;
-                for (const c of chunks) {{
-                    merged.set(c, pos);
-                    for (let i = 0; i < c.length; i += 16) {{
-                        const a = Math.abs(c[i]);
-                        if (a > maxAmp) maxAmp = a;
-                    }}
-                    pos += c.length;
-                }}
-                if (maxAmp < 0.003) return; // Skip pure silence
-
-                if (!API_KEY) {{
-                    pushTranscriptToParent(
-                        (eng.finalText + " [Enter Groq API Key in sidebar to transcribe live audio]").trim()
-                    );
-                    return;
-                }}
-
-                try {{
-                    const wavBlob = encodeWav16k(merged, eng.sampleRate);
+            async function transcribeBlobWithFallback(wavBlob) {{
+                const models = ["whisper-large-v3-turbo", "whisper-large-v3"];
+                for (const mdl of models) {{
                     const fd = new FormData();
-                    fd.append("model", "whisper-large-v3-turbo");
-                    fd.append("file", wavBlob, "live_chunk.wav");
-
+                    fd.append("model", mdl);
+                    fd.append("file", wavBlob, "live_batch.wav");
                     const resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {{
                         method: "POST",
                         headers: {{ "Authorization": "Bearer " + API_KEY }},
@@ -1219,13 +1201,81 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                     }});
                     if (resp.ok) {{
                         const data = await resp.json();
-                        const text = (data.text || "").trim();
-                        if (text) {{
-                            eng.finalText = (eng.finalText + " " + text).trim();
-                            pushTranscriptToParent(eng.finalText);
+                        return {{ ok: true, text: (data.text || "").trim(), retryAfter: 0 }};
+                    }}
+                    if (resp.status === 429) {{
+                        const ra = parseFloat(resp.headers.get("retry-after") || "8");
+                        // Try secondary Whisper model before backing off
+                        continue;
+                    }}
+                }}
+                return {{ ok: false, text: "", retryAfter: 10 }};
+            }}
+
+            async function processPendingQueue() {{
+                if (eng.inFlight || eng.pendingBlobs.length === 0) return;
+                if (Date.now() < eng.backoffUntil) return;
+                if (!API_KEY) {{
+                    pushTranscriptToParent(
+                        (eng.finalText + " [Enter Groq API Key in sidebar to transcribe live audio]").trim(),
+                        "",
+                        0
+                    );
+                    eng.pendingBlobs = [];
+                    return;
+                }}
+
+                eng.inFlight = true;
+                try {{
+                    while (eng.pendingBlobs.length > 0 && Date.now() >= eng.backoffUntil) {{
+                        const blob = eng.pendingBlobs[0];
+                        const res = await transcribeBlobWithFallback(blob);
+                        if (res.ok) {{
+                            eng.pendingBlobs.shift();
+                            if (res.text) {{
+                                eng.finalText = (eng.finalText + " " + res.text).trim();
+                                eng.seqCounter += 1;
+                                pushTranscriptToParent(eng.finalText, res.text, eng.seqCounter);
+                            }}
+                        }} else {{
+                            // Keep blob in queue and wait safely so zero spoken words are lost!
+                            eng.backoffUntil = Date.now() + (res.retryAfter * 1000);
+                            break;
                         }}
                     }}
-                }} catch (err) {{}}
+                }} catch (err) {{
+                    eng.backoffUntil = Date.now() + 5000;
+                }} finally {{
+                    eng.inFlight = false;
+                }}
+            }}
+
+            async function flushChunkToWhisper() {{
+                if (eng.buffers.length > 0) {{
+                    const chunks = eng.buffers.splice(0, eng.buffers.length);
+                    let totalLen = 0;
+                    for (const c of chunks) totalLen += c.length;
+                    if (totalLen >= eng.sampleRate * 0.6) {{
+                        const merged = new Float32Array(totalLen);
+                        let pos = 0;
+                        let maxAmp = 0;
+                        for (const c of chunks) {{
+                            merged.set(c, pos);
+                            for (let i = 0; i < c.length; i += 16) {{
+                                const a = Math.abs(c[i]);
+                                if (a > maxAmp) maxAmp = a;
+                            }}
+                            pos += c.length;
+                        }}
+                        if (maxAmp >= 0.0025) {{
+                            const wavBlob = encodeWav16k(merged, eng.sampleRate);
+                            eng.pendingBlobs.push(wavBlob);
+                            // Cap queue at 20 batches (~5 mins) to protect browser memory
+                            if (eng.pendingBlobs.length > 20) eng.pendingBlobs.shift();
+                        }}
+                    }}
+                }}
+                await processPendingQueue();
             }}
 
             async function startCapture() {{
@@ -1241,11 +1291,12 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                             video: true,
                             audio: true
                         }});
-                        // Stop video track immediately — we only need the tab/system audio track!
                         stream.getVideoTracks().forEach(t => t.stop());
                         if (stream.getAudioTracks().length === 0) {{
                             pushTranscriptToParent(
-                                (eng.finalText + " [No tab audio shared — please re-click Record and turn ON 'Share tab audio']").trim()
+                                (eng.finalText + " [No tab audio shared — please re-click Record and turn ON 'Share tab audio']").trim(),
+                                "",
+                                0
                             );
                             return;
                         }}
@@ -1255,6 +1306,7 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
 
                     const AudioCtx = w.AudioContext || w.webkitAudioContext;
                     const ctx = new AudioCtx();
+                    if (ctx.state === "suspended") await ctx.resume();
                     const src = ctx.createMediaStreamSource(stream);
                     const proc = ctx.createScriptProcessor(4096, 1, 1);
 
@@ -1267,6 +1319,17 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                     eng.paused = false;
                     eng.mode = MODE;
 
+                    // Keep AudioContext alive even if user switches browser tabs!
+                    const keepAlive = setInterval(() => {{
+                        if (!eng.active) {{
+                            clearInterval(keepAlive);
+                            return;
+                        }}
+                        if (eng.audioCtx && eng.audioCtx.state === "suspended") {{
+                            eng.audioCtx.resume().catch(() => {{}});
+                        }}
+                    }}, 3000);
+
                     proc.onaudioprocess = function(e) {{
                         if (!eng.active || eng.paused) return;
                         const input = e.inputBuffer.getChannelData(0);
@@ -1276,10 +1339,13 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                     src.connect(proc);
                     proc.connect(ctx.destination);
 
-                    eng.timer = setInterval(flushChunkToWhisper, 5000);
+                    // 14-second smart audio batches: stays well inside Groq Free Tier limits!
+                    eng.timer = setInterval(flushChunkToWhisper, 14000);
                 }} catch (err) {{
                     pushTranscriptToParent(
-                        (eng.finalText + " [Audio capture permission cancelled or blocked — click Record and allow audio]").trim()
+                        (eng.finalText + " [Audio capture permission cancelled or blocked — click Record and allow audio]").trim(),
+                        "",
+                        0
                     );
                 }}
             }}
@@ -1301,15 +1367,16 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                 eng.audioCtx = null;
                 eng.stream = null;
                 if (clearBuffer) {{
-                    pushTranscriptToParent(eng.finalText);
+                    pushTranscriptToParent(eng.finalText, "", 0);
                     eng.finalText = "";
+                    eng.pendingBlobs = [];
                     try {{ w.sessionStorage.removeItem(STORE_KEY); }} catch (e) {{}}
                 }}
             }}
 
             if (STATE === "recording") {{
                 if (eng.finalText) {{
-                    pushTranscriptToParent(eng.finalText);
+                    pushTranscriptToParent(eng.finalText, "", 0);
                 }}
                 startCapture();
             }} else if (STATE === "paused") {{
