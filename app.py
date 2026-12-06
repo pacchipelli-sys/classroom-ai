@@ -1233,20 +1233,29 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                     sampleRate: 48000,
                     timer: null,
                     finalText: w.sessionStorage.getItem(STORE_KEY) || "",
-                    mode: ""
+                    mode: "",
+                    onUpdate: null
                 }};
             }}
             const eng = w.__classroomAudioEngine;
-            updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
+            eng.seqCounter = Number(eng.seqCounter) || 0;
+            eng.pendingBlobs = Array.isArray(eng.pendingBlobs) ? eng.pendingBlobs : [];
+            eng.buffers = Array.isArray(eng.buffers) ? eng.buffers : [];
+            eng.finalText = eng.finalText || w.sessionStorage.getItem(STORE_KEY) || "";
+            eng.onUpdate = function() {{
+                updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
+            }};
+            eng.onUpdate();
 
-            // Re-sync DOM textarea every 1.2s so Streamlit reruns never wipe live text
-            setInterval(() => {{
+            // Re-sync DOM textarea every 1s so Streamlit reruns never wipe live text
+            if (w.__classroomSyncInterval) clearInterval(w.__classroomSyncInterval);
+            w.__classroomSyncInterval = setInterval(() => {{
                 const latest = w.sessionStorage.getItem(STORE_KEY) || eng.finalText || "";
+                if (typeof eng.onUpdate === "function") eng.onUpdate();
                 if (latest) {{
-                    updateMonitorUI(eng.statusLabel, latest, eng.seqCounter, eng.pendingBlobs.length);
                     pushTranscriptToParent(latest, "", 0);
                 }}
-            }}, 1200);
+            }}, 1000);
 
             async function transcribeBlobWithFallback(wavBlob) {{
                 const models = ["whisper-large-v3-turbo", "whisper-large-v3"];
@@ -1264,23 +1273,18 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                         return {{ ok: true, text: (data.text || "").trim(), retryAfter: 0 }};
                     }}
                     if (resp.status === 429) {{
-                        const ra = parseFloat(resp.headers.get("retry-after") || "8");
-                        // Try secondary Whisper model before backing off
                         continue;
                     }}
                 }}
-                return {{ ok: false, text: "", retryAfter: 10 }};
+                return {{ ok: false, text: "", retryAfter: 8 }};
             }}
 
             async function processPendingQueue() {{
                 if (eng.inFlight || eng.pendingBlobs.length === 0) return;
                 if (Date.now() < eng.backoffUntil) return;
                 if (!API_KEY) {{
-                    pushTranscriptToParent(
-                        (eng.finalText + " [Enter Groq API Key in sidebar to transcribe live audio]").trim(),
-                        "",
-                        0
-                    );
+                    eng.statusLabel = "🟠 Enter Groq API Key in sidebar to transcribe live audio";
+                    if (typeof eng.onUpdate === "function") eng.onUpdate();
                     eng.pendingBlobs = [];
                     return;
                 }}
@@ -1289,29 +1293,130 @@ def render_invisible_browser_audio_engine(rec_state: str, source_mode: str, api_
                 try {{
                     while (eng.pendingBlobs.length > 0 && Date.now() >= eng.backoffUntil) {{
                         const blob = eng.pendingBlobs[0];
-                        eng.statusLabel = "⏳ Transcribing live batch #" + (eng.seqCounter + 1) + "...";
-                        updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
+                        const nextBatch = (Number(eng.seqCounter) || 0) + 1;
+                        eng.statusLabel = "⏳ Transcribing live batch #" + nextBatch + "...";
+                        if (typeof eng.onUpdate === "function") eng.onUpdate();
                         const res = await transcribeBlobWithFallback(blob);
                         if (res.ok) {{
                             eng.pendingBlobs.shift();
-                            eng.seqCounter += 1;
+                            eng.seqCounter = nextBatch;
                             if (res.text) {{
                                 eng.finalText = (eng.finalText + " " + res.text).trim();
                                 pushTranscriptToParent(eng.finalText, res.text, eng.seqCounter);
                             }}
-                            eng.statusLabel = eng.active ? "🔴 Listening & streaming batch #" + (eng.seqCounter + 1) + "..." : "✅ Batch #" + eng.seqCounter + " transcribed";
-                            updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
+                            eng.statusLabel = eng.active
+                                ? "🔴 Live Capturing — Batch #" + (eng.seqCounter + 1) + " streaming..."
+                                : "✅ Batch #" + eng.seqCounter + " transcribed";
+                            if (typeof eng.onUpdate === "function") eng.onUpdate();
                         }} else {{
                             eng.backoffUntil = Date.now() + (res.retryAfter * 1000);
                             eng.statusLabel = "⏸️ Rate limit pause (" + res.retryAfter + "s) — batch safely queued...";
-                            updateMonitorUI(eng.statusLabel, eng.finalText, eng.seqCounter, eng.pendingBlobs.length);
+                            if (typeof eng.onUpdate === "function") eng.onUpdate();
                             break;
                         }}
                     }}
                 }} catch (err) {{
-                    eng.backoffUntil = Date.now() + 5000;
+                    eng.backoffUntil = Date.now() + 4000;
                 }} finally {{
                     eng.inFlight = false;
+                }}
+            }}
+
+            async function flushChunkToWhisper() {{
+                if (eng.buffers.length > 0) {{
+                    const chunks = eng.buffers.splice(0, eng.buffers.length);
+                    let totalLen = 0;
+                    for (const c of chunks) totalLen += c.length;
+                    if (totalLen >= eng.sampleRate * 0.5) {{
+                        const merged = new Float32Array(totalLen);
+                        let pos = 0;
+                        let maxAmp = 0;
+                        for (const c of chunks) {{
+                            merged.set(c, pos);
+                            for (let i = 0; i < c.length; i += 16) {{
+                                const a = Math.abs(c[i]);
+                                if (a > maxAmp) maxAmp = a;
+                            }}
+                            pos += c.length;
+                        }}
+                        if (maxAmp >= 0.001) {{
+                            const wavBlob = encodeWav16k(merged, eng.sampleRate);
+                            eng.pendingBlobs.push(wavBlob);
+                            if (eng.pendingBlobs.length > 24) eng.pendingBlobs.shift();
+                        }} else {{
+                            eng.statusLabel = "🔴 Listening (waiting for speech audio)...";
+                            if (typeof eng.onUpdate === "function") eng.onUpdate();
+                        }}
+                    }}
+                }}
+                await processPendingQueue();
+            }}
+
+            async function startCapture() {{
+                if (eng.active && eng.mode === MODE) {{
+                    eng.paused = false;
+                    return;
+                }}
+                stopCapture(false);
+                try {{
+                    let stream;
+                    if (MODE === "tab") {{
+                        stream = await w.navigator.mediaDevices.getDisplayMedia({{
+                            video: true,
+                            audio: true
+                        }});
+                        stream.getVideoTracks().forEach(t => t.stop());
+                        if (stream.getAudioTracks().length === 0) {{
+                            eng.statusLabel = "⚠️ No tab audio shared — click Stop, then Record and turn ON 'Share tab audio'";
+                            if (typeof eng.onUpdate === "function") eng.onUpdate();
+                            return;
+                        }}
+                    }} else {{
+                        stream = await w.navigator.mediaDevices.getUserMedia({{ audio: true }});
+                    }}
+
+                    const AudioCtx = w.AudioContext || w.webkitAudioContext;
+                    const ctx = new AudioCtx();
+                    if (ctx.state === "suspended") await ctx.resume();
+                    const src = ctx.createMediaStreamSource(stream);
+                    const proc = ctx.createScriptProcessor(4096, 1, 1);
+
+                    eng.stream = stream;
+                    eng.audioCtx = ctx;
+                    eng.processor = proc;
+                    eng.sampleRate = ctx.sampleRate || 48000;
+                    eng.buffers = [];
+                    eng.active = true;
+                    eng.paused = false;
+                    eng.mode = MODE;
+
+                    const keepAlive = setInterval(() => {{
+                        if (!eng.active) {{
+                            clearInterval(keepAlive);
+                            return;
+                        }}
+                        if (eng.audioCtx && eng.audioCtx.state === "suspended") {{
+                            eng.audioCtx.resume().catch(() => {{}});
+                        }}
+                    }}, 2500);
+
+                    proc.onaudioprocess = function(e) {{
+                        if (!eng.active || eng.paused) return;
+                        const input = e.inputBuffer.getChannelData(0);
+                        eng.buffers.push(new Float32Array(input));
+                    }};
+
+                    src.connect(proc);
+                    proc.connect(ctx.destination);
+
+                    eng.statusLabel = "🔴 Live Capturing — Batch #1 streaming (updates every 6s)...";
+                    if (typeof eng.onUpdate === "function") eng.onUpdate();
+
+                    // 6-second smart audio batches so you see live words rapidly
+                    eng.timer = setInterval(flushChunkToWhisper, 6000);
+                }} catch (err) {{
+                    eng.statusLabel = "⚠️ Audio permission cancelled or blocked — click Stop, then Record and allow audio";
+                    if (typeof eng.onUpdate === "function") eng.onUpdate();
                 }}
             }}
 
