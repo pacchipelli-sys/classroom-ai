@@ -169,7 +169,7 @@ def init_session_state() -> None:
         st.session_state.live_batch_char_cursor = 0
 
     # Background AI processing job state (runs uninterrupted across all pages)
-    if "bg_job" not in st.session_state:
+    if "bg_job" not in st.session_state or not isinstance(st.session_state.bg_job, dict):
         st.session_state.bg_job = {
             "active": False,
             "progress": 0,
@@ -920,7 +920,17 @@ def start_background_ai_job(
 
 def finalize_completed_background_job() -> None:
     """Commits completed background job results into the permanent workspace."""
-    job = st.session_state.bg_job
+    job = st.session_state.get("bg_job")
+    if not isinstance(job, dict):
+        st.session_state.bg_job = {
+            "active": False,
+            "progress": 0,
+            "status": "",
+            "error": "",
+            "result_record": None,
+            "result_assignments": [],
+        }
+        return
     if not job.get("active") and job.get("result_record") is not None:
         rec = job["result_record"]
         asgns = job.get("result_assignments", [])
